@@ -1,0 +1,2 @@
+# Let the logged-in user control the Legion 7 15ASH11 keyboard lights (ITE 048d:c115).
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", ATTRS{idProduct}=="c115", TAG+="uaccess"

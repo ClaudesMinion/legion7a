@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""kbdlight service: applies the AC or battery profile when it's needed.
+
+Event-driven, no polling:
+  * at start-up
+  * UPower "OnBattery" changes (plug / unplug)
+  * logind PrepareForSleep(false) (resume from suspend)
+  * the keyboard's hidraw device (re)appearing (USB re-enumeration)
+
+It shows KDE's power-mode popup whenever the power-profiles mode changes,
+whatever changed it (Fn+Q, the app, KDE, powerprofilesctl).
+
+3 s after the last change (each new change restarts the wait) it checks once
+that the EC mode and power mode agree, and fixes whichever side is behind.
+
+Power mode changes from anywhere (KDE, plug/unplug, the app) are written to the
+firmware here, once, so the Fn+Q light follows; tuned's own firmware writes are
+disabled in the legion-* profiles.
+
+It also makes Fn+Q switch the system power mode: Fn+Q changes the Lenovo firmware
+profile, the kernel notifies the sysfs file, and we set the matching
+power-profiles mode (which tuned then applies).
+
+  kbdlightd          run the service
+  kbdlightd --once   apply the current profile and exit
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kbdlight_core as core  # noqa: E402
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def apply(reason):
+    try:
+        name = core.apply_current()
+        log(f"applied {name} profile ({reason})")
+    except (core.KbdLightError, OSError) as e:
+        log(f"could not apply profile ({reason}): {e}")
+    return False  # also used as a one-shot GLib timeout callback
+
+
+def watch_fn_q(GLib, cached_mode, on_extreme=lambda entered, left=None: None, on_settled=lambda: None):
+    import time
+
+    path = core.lenovo_profile_path()
+    if not path:
+        log("Fn+Q sync: lenovo-wmi-gamezone profile not found, skipping")
+        return lambda: None
+    fd = os.open(path, os.O_RDONLY)
+
+    def read():
+        os.lseek(fd, 0, os.SEEK_SET)
+        return os.read(fd, 64).decode().strip()
+
+    read()  # a read is required before sysfs will signal changes
+
+    SETTLE_MS = 400      # let a burst of firmware events finish
+    QUIET_S = 1.5        # ignore tuned's own writes after we switch (it briefly sets "balanced")
+    state = {"timer": None, "quiet_until": 0.0, "last_fw": read()}
+
+    def reconcile():
+        state["timer"] = None
+        wait = state["quiet_until"] - time.monotonic()
+        if wait > 0:
+            state["timer"] = GLib.timeout_add(int(wait * 1000) + 50, reconcile)
+            return False
+        try:
+            # Ask power-profiles first: if tuned is mid-switch (plug/unplug, KDE,
+            # the app) this call waits until it's done, so the EC read below sees
+            # the final mode rather than tuned's brief "balanced" reset.
+            current = core.get_power_mode()
+            fw = read()
+            special = {v: k for k, v in core.SPECIAL_FIRMWARE.items()}
+            before, after = special.get(state["last_fw"]), special.get(fw)
+            state["last_fw"] = fw
+            if before != after:
+                on_extreme(after, before)  # entered / left Extreme or Custom
+            mode = core.FIRMWARE_TO_POWER_MODE.get(fw)
+            if not mode:
+                return False  # e.g. "custom": leave it alone
+            if current != mode:
+                state["quiet_until"] = time.monotonic() + 10  # covers the blocking call
+                core.set_power_mode(mode)
+                log(f"EC mode {fw} -> power mode {mode}")
+            else:
+                on_settled()  # EC and power mode agree: safe to apply per-mode tuning
+        except (core.KbdLightError, ValueError) as e:
+            log(f"Fn+Q sync failed: {e}")
+        finally:
+            if state["quiet_until"] > time.monotonic():
+                state["quiet_until"] = time.monotonic() + QUIET_S
+        return False
+
+    def on_change(_fd, _cond):
+        read()  # clear the notification
+        if time.monotonic() >= state["quiet_until"]:
+            state["truth"] = "ec"  # a key press / firmware change, not our own write
+        if state["timer"] is not None:
+            GLib.source_remove(state["timer"])
+        state["timer"] = GLib.timeout_add(SETTLE_MS, reconcile)
+        restart_verify()
+        return True
+
+    GLib.io_add_watch(fd, GLib.IO_PRI | GLib.IO_ERR, on_change)
+    log(f"Fn+Q sync: watching {path}")
+
+    def sync_now():
+        """Read the EC mode now and push it to powerprofilesctl if they differ."""
+        if state["timer"] is not None:
+            GLib.source_remove(state["timer"])
+        state["timer"] = GLib.timeout_add(SETTLE_MS, reconcile)
+
+    def hold(seconds=QUIET_S):
+        """Power mode was changed elsewhere: let tuned finish writing the EC first."""
+        state["quiet_until"] = max(state["quiet_until"], time.monotonic() + seconds)
+        if seconds == QUIET_S:
+            state["truth"] = "ppd"
+            restart_verify()
+
+    sync_now.hold = hold
+
+    VERIFY_S = 3  # one check this long after the LAST change; each new change restarts it
+
+    def verify():
+        state["verify"] = None
+        if state["timer"] is not None or time.monotonic() < state["quiet_until"]:
+            restart_verify(retry=True)  # something is still settling: check again later
+            return False
+        try:
+            current = core.get_power_mode()
+            fw = read()
+            mode = core.FIRMWARE_TO_POWER_MODE.get(fw)
+            if not mode or mode == current:
+                on_settled()
+                return False
+            if state["truth"] == "ec":
+                log(f"3 s check: EC {fw}, power mode {current} -> setting power mode {mode}")
+                hold(10)
+                core.set_power_mode(mode)
+            else:
+                log(f"3 s check: power mode {current}, EC {fw} -> writing firmware")
+                core.sync_firmware_to(current)
+        except (core.KbdLightError, ValueError) as e:
+            log(f"3 s check failed: {e}")
+        finally:
+            if state["quiet_until"] > time.monotonic() + QUIET_S:
+                state["quiet_until"] = time.monotonic() + QUIET_S
+        # Confirm the correction landed, but only once: never loop on a stuck mismatch.
+        if not state["verify_retry"]:
+            state["verify_retry"] = True
+            restart_verify(retry=True)
+        return False
+
+    def restart_verify(retry=False):
+        if not retry:
+            state["verify_retry"] = False
+        if state["verify"] is not None:
+            GLib.source_remove(state["verify"])
+        state["verify"] = GLib.timeout_add_seconds(VERIFY_S, verify)
+
+    state["verify"] = None
+    state["verify_retry"] = False
+    state["truth"] = "ec"
+    sync_now.restart_verify = restart_verify
+
+    return sync_now
+
+
+def main():
+    if "--once" in sys.argv:
+        apply("--once")
+        return 0
+
+    import dbus
+    import pyudev
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    pending = {"id": None}
+
+    def schedule(reason, delay_ms):
+        # Collapse bursts of events (unplug + device re-add, etc.) into one apply.
+        if pending["id"] is not None:
+            GLib.source_remove(pending["id"])
+
+        def fire():
+            pending["id"] = None
+            return apply(reason)
+
+        pending["id"] = GLib.timeout_add(delay_ms, fire)
+
+    tune_ref = {"fn": lambda force=False: None}
+
+    def on_upower(interface, changed, invalidated):
+        if interface == "org.freedesktop.UPower" and "OnBattery" in changed:
+            schedule("battery" if changed["OnBattery"] else "AC power", 500)
+            tune_ref["fn"]()  # switch to the other source's tuning (3 s after it settles)
+
+    bus.add_signal_receiver(
+        on_upower,
+        signal_name="PropertiesChanged",
+        dbus_interface="org.freedesktop.DBus.Properties",
+        bus_name="org.freedesktop.UPower",
+        path="/org/freedesktop/UPower",
+    )
+
+    session = dbus.SessionBus()
+    last_mode = {"value": None}
+    sync_ec_ref = {"fn": None}
+    try:
+        last_mode["value"] = core.get_power_mode()
+    except core.KbdLightError:
+        pass
+
+    def on_ppd(interface, changed, invalidated):
+        if interface != core.PPD_IFACE or "ActiveProfile" not in changed:
+            return
+        mode = str(changed["ActiveProfile"])
+        if mode == last_mode["value"]:
+            return
+        last_mode["value"] = mode
+        if sync_ec_ref["fn"] is not None:
+            getattr(sync_ec_ref["fn"], "hold", lambda: None)()
+        # Power mode -> firmware (and the Fn+Q light). Skips handlers already on it,
+        # so a Fn+Q press (firmware already changed) causes no writes at all.
+        try:
+            writes = core.sync_firmware_to(mode)
+            if writes:
+                log(f"power mode {mode} -> firmware: {', '.join(writes)}")
+        except core.KbdLightError as e:
+            log(f"firmware sync failed: {e}")
+        try:
+            osd = session.get_object("org.kde.plasmashell", "/org/kde/osdService")
+            dbus.Interface(osd, "org.kde.osdService").powerProfileChanged(mode)
+        except dbus.DBusException as e:
+            log(f"could not show power mode popup: {e}")
+
+    bus.add_signal_receiver(
+        on_ppd,
+        signal_name="PropertiesChanged",
+        dbus_interface="org.freedesktop.DBus.Properties",
+        bus_name=core.PPD_BUS,
+        path=core.PPD_PATH,
+    )
+
+    def on_sleep(starting):
+        if not starting:
+            schedule("resume", 2000)
+            # The undervolt may or may not survive suspend: resend it to be sure.
+            GLib.timeout_add(2000, lambda: (sync_ec(), core.forget_undervolt(), tune(force=True), False)[3])
+
+    bus.add_signal_receiver(
+        on_sleep,
+        signal_name="PrepareForSleep",
+        dbus_interface="org.freedesktop.login1.Manager",
+        bus_name="org.freedesktop.login1",
+        path="/org/freedesktop/login1",
+    )
+
+    ctx = pyudev.Context()
+    monitor = pyudev.Monitor.from_netlink(ctx)
+    monitor.filter_by("hidraw")
+    monitor.start()
+
+    def on_udev(fd, cond):
+        for dev in iter(lambda: monitor.poll(timeout=0), None):
+            if dev.action == "add":
+                found = core.find_device()
+                if found and found[0] == dev.device_node:
+                    schedule("keyboard appeared", 1000)
+        return True
+
+    GLib.io_add_watch(monitor.fileno(), GLib.IO_IN, on_udev)
+
+    def osd_extreme(entered, left=None):
+        # KDE's power-mode popup only knows 3 modes, so Extreme / Custom get a text popup.
+        try:
+            osd = dbus.Interface(session.get_object("org.kde.plasmashell", "/org/kde/osdService"),
+                                 "org.kde.osdService")
+            if entered:
+                osd.showText("speedometer", core.TUNING_LABELS[entered])
+            elif last_mode["value"] == "performance":
+                osd.powerProfileChanged("performance")  # left Extreme/Custom, stayed on Performance
+        except dbus.DBusException as e:
+            log(f"could not show popup: {e}")
+        if left:
+            log(f"{core.TUNING_LABELS[left]} off")
+        if entered:
+            log(f"{core.TUNING_LABELS[entered]} on")
+
+    tuned_for = {"mode": None, "timer": None, "force": False}
+    TUNE_DELAY_MS = 3000  # let the firmware / graphics driver finish the mode switch first
+
+    def tune(force=False):
+        """Apply per-mode tuning when the effective mode changes, 3 s after it settles.
+
+        ryzenadj talks to the chip's SMU without coordinating with the graphics
+        driver; right after a mode switch both are busy with it, and a collision
+        there froze the laptop once. A new call restarts the wait."""
+        tuned_for["force"] = tuned_for["force"] or force
+        if tuned_for["timer"] is not None:
+            GLib.source_remove(tuned_for["timer"])
+        tuned_for["timer"] = GLib.timeout_add(TUNE_DELAY_MS, tune_now)
+
+    def tune_now():
+        tuned_for["timer"] = None
+        force, tuned_for["force"] = tuned_for["force"], False
+        try:
+            # AC and battery have separate tuning, so a plug/unplug counts as a change.
+            key = (core.current_source(), core.effective_mode())
+            if key != tuned_for["mode"] and tuned_for["mode"] is not None and key[1] != core.CUSTOM:
+                # Fresh switch: what's in force now is the firmware's own limits for
+                # this mode. Remember them for when an override is turned off.
+                core.remember_firmware_limits(key[1], key[0], core.live_limits())
+            if force or key != tuned_for["mode"]:
+                tuned_for["mode"] = key
+                log(f"tuning: {core.apply_tuning(key[1])}")
+        except (core.KbdLightError, OSError) as e:
+            log(f"tuning failed: {e}")
+        return False
+
+    tune_ref["fn"] = tune
+    sync_ec = watch_fn_q(GLib, lambda: last_mode["value"], osd_extreme, tune)
+    sync_ec_ref["fn"] = sync_ec
+    sync_ec()  # start-up: make powerprofilesctl match the EC's current mode
+    core.forget_undervolt()  # a service restart doesn't know what was sent before
+    tune(force=True)
+
+    apply("start")
+    log("kbdlightd running")
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+# Sweep logs written by `kbdlight tune sweep`
+sweep-*.log
+# Your own icon (e.g. a vendor logo) - kept local, never published
+legion7a.png
+# makepkg output
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/legion7a/
+packaging/arch/*.pkg.tar.*

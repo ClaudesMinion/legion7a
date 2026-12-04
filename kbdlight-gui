@@ -1,0 +1,770 @@
+#!/usr/bin/env python3
+"""Small Qt window to edit the AC / battery keyboard light profiles."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kbdlight_core as core  # noqa: E402
+
+from PySide6.QtCore import (  # noqa: E402
+    QEvent, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
+)
+from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
+from PySide6.QtGui import QColor, QIcon, QRegularExpressionValidator  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QColorDialog, QFormLayout, QFrame, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout,
+    QWidget,
+)
+
+
+class ProfileEditor(QWidget):
+    def __init__(self, name, profile, on_change):
+        super().__init__()
+        self.name = name
+        self._on_change = on_change
+
+        self.enabled = QCheckBox("Lights on")
+        self.builtin = QCheckBox("Use the keyboard's built-in effects (Fn+Space)")
+
+        self.hex = QLineEdit()
+        self.hex.setMaxLength(7)
+        self.hex.setValidator(QRegularExpressionValidator(QRegularExpression(r"#?[0-9A-Fa-f]{0,6}")))
+        self.swatch = QFrame()
+        self.swatch.setFixedSize(28, 22)
+        self.swatch.setFrameShape(QFrame.Box)
+        pick = QPushButton("Pick…")
+        pick.clicked.connect(self._pick)
+        color_row = QHBoxLayout()
+        color_row.addWidget(self.hex)
+        color_row.addWidget(self.swatch)
+        color_row.addWidget(pick)
+
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(1, core.BRIGHTNESS_LEVELS)  # 8 steps
+        self.slider.setPageStep(1)
+        self.slider.setTickPosition(QSlider.TicksBelow)
+        self.slider.setTickInterval(1)
+        self.bri_label = QLabel()
+        self.bri_label.setMinimumWidth(90)
+        bri_row = QHBoxLayout()
+        bri_row.addWidget(self.slider)
+        bri_row.addWidget(self.bri_label)
+
+        form = QFormLayout(self)
+        form.addRow(self.enabled)
+        form.addRow(self.builtin)
+        form.addRow("Colour (hex)", color_row)
+        form.addRow("Brightness", bri_row)
+
+        self.set_profile(profile)
+        self.enabled.toggled.connect(self._changed)
+        self.builtin.toggled.connect(self._changed)
+        self.hex.textEdited.connect(self._changed)
+        self.slider.valueChanged.connect(self._changed)
+
+    def set_profile(self, p):
+        self.enabled.setChecked(p["enabled"])
+        self.builtin.setChecked(p["builtin"])
+        self.hex.setText(p["color"])
+        self.slider.setValue(max(1, core.percent_to_level(p["brightness"])))
+        self._refresh()
+
+    def profile(self):
+        """Current values, or None if the hex field isn't a full colour yet."""
+        try:
+            return core.normalize_profile({
+                "enabled": self.enabled.isChecked(),
+                "builtin": self.builtin.isChecked(),
+                "color": self.hex.text(),
+                "brightness": core.level_to_percent(self.slider.value()),
+            })
+        except ValueError:
+            return None
+
+    def _refresh(self):
+        lv = self.slider.value()
+        self.bri_label.setText(f"{lv}/{core.BRIGHTNESS_LEVELS} ({core.level_to_percent(lv)}%)")
+        custom = not self.builtin.isChecked()
+        self.enabled.setEnabled(custom)
+        on = custom and self.enabled.isChecked()
+        for w in (self.hex, self.slider):
+            w.setEnabled(on)
+        p = self.profile()
+        col = p["color"] if p else "#000000"
+        self.swatch.setStyleSheet(f"background:{col};")
+
+    def _changed(self, *_):
+        self._refresh()
+        self._on_change(self)
+
+    def _pick(self):
+        p = self.profile()
+        c = QColorDialog.getColor(QColor(p["color"] if p else "#FFFFFF"), self, "Keyboard colour")
+        if c.isValid():
+            self.hex.setText(c.name().upper())
+            self._changed()
+
+
+class PowerPage(QWidget):
+    """Power mode switch, via the same power-profiles service KDE uses."""
+
+    def __init__(self):
+        super().__init__()
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        row = QHBoxLayout()
+        self.buttons = {}
+        for mode in core.POWER_MODES:
+            b = QPushButton(core.POWER_MODE_LABELS[mode])
+            b.setCheckable(True)
+            b.setMinimumHeight(48)
+            self.group.addButton(b)
+            self.buttons[mode] = b
+            row.addWidget(b)
+            b.clicked.connect(lambda _=False, m=mode: self._set(m))
+        for mode in core.SPECIAL_MODES:  # Extreme, Custom
+            if not core.special_supported(mode):
+                continue
+            b = QPushButton(core.TUNING_LABELS[mode])
+            b.setCheckable(True)
+            b.setMinimumHeight(48)
+            self.group.addButton(b)
+            self.buttons[mode] = b
+            row.addWidget(b)
+            b.clicked.connect(lambda _=False, m=mode: self._set_special(m))
+        self._proc = None
+
+        self.details = QLabel()
+        self.details.setWordWrap(True)
+        note = QLabel(
+            "Fn+Q also switches these modes. On battery the laptop only offers "
+            "Power saver and Balanced. Extreme and Custom (both purple) are AC only "
+            "and show as Performance in KDE and powerprofilesctl. Custom runs the "
+            "fixed power limits set on its Tuning tab; Fn+Q doesn't select it."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: palette(placeholder-text);")
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(row)
+        layout.addWidget(self.details)
+        layout.addStretch()
+        layout.addWidget(note)
+
+        # Follow changes made elsewhere (KDE tray, plug/unplug) as they happen.
+        self._watcher = _PropsWatcher(self.refresh)
+        # Extreme doesn't change powerprofilesctl, so also watch the Lenovo firmware file.
+        self._fw_fd = None
+        self.on_refresh = None  # set by the window: lets the Tuning tab follow mode changes
+        path = core.lenovo_profile_path()
+        if path:
+            self._fw_fd = os.open(path, os.O_RDONLY)
+            os.read(self._fw_fd, 64)
+            self._fw_notifier = QSocketNotifier(self._fw_fd, QSocketNotifier.Exception, self)
+            self._fw_notifier.activated.connect(self._fw_changed)
+        self.refresh()
+
+    def _fw_changed(self, *_):
+        os.lseek(self._fw_fd, 0, os.SEEK_SET)
+        os.read(self._fw_fd, 64)  # clear the notification
+        QTimer.singleShot(300, self.refresh)
+
+    def refresh(self, *_):
+        try:
+            mode = core.get_power_mode()
+        except core.KbdLightError as e:
+            self.details.setText(str(e))
+            for b in self.buttons.values():
+                b.setEnabled(False)
+            return
+        allowed = list(core.available_power_modes())
+        on_ac = core.on_ac_power()
+        tips = {}
+        if core.EXTREME in self.buttons:
+            if not core.extreme_writable():
+                tips[core.EXTREME] = "Install 71-legion7a-extreme.rules to enable"
+            elif on_ac:
+                allowed.append(core.EXTREME)
+        if core.CUSTOM in self.buttons:
+            if not core.custom_available():
+                tips[core.CUSTOM] = "Install the udev rules with system-install.sh to enable"
+            elif on_ac:
+                allowed.append(core.CUSTOM)
+        try:
+            shown = core.effective_mode()
+        except core.KbdLightError:
+            shown = mode
+        busy = self._proc is not None
+        for m, b in self.buttons.items():
+            b.setEnabled(m in allowed and not busy)
+            b.setToolTip(tips.get(m, "" if m in allowed else "Only available on AC power"))
+            b.setChecked(m == shown)
+        power = "AC" if on_ac else "battery"
+        label = core.TUNING_LABELS.get(shown, shown)
+        if self.on_refresh:
+            self.on_refresh()
+        self.details.setText(
+            f"Active: <b>{label}</b> (on {power})<br>"
+            f"tuned profile: {core.tuned_profile_for(mode)}<br>"
+            f"Lenovo firmware: {core.lenovo_profile()}"
+        )
+
+    def _set_special(self, mode):
+        # Runs the CLI in the background: it switches to Performance, waits for tuned,
+        # then sets the Lenovo profile. Keeps the window responsive meanwhile.
+        if self._proc is not None:
+            return
+        self._proc = QProcess(self)
+        self._proc.finished.connect(lambda code, _s, m=mode: self._special_done(code, m))
+        cli = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kbdlight")
+        self._proc.start(sys.executable, [cli, "power", mode])
+        self.details.setText(f"Switching to {core.TUNING_LABELS[mode]}…")
+        self.refresh()
+
+    def _special_done(self, code, mode):
+        err = bytes(self._proc.readAllStandardError()).decode().strip()
+        self._proc = None
+        self.refresh()
+        if code != 0:
+            self.details.setText(f"Error: {err or 'could not set ' + core.TUNING_LABELS[mode]}")
+
+    def _set(self, mode):
+        try:
+            core.select_mode(mode)
+        except (core.KbdLightError, ValueError) as e:
+            self.details.setText(f"Error: {e}")
+        # tuned applies the profile asynchronously; the watcher refreshes when it lands.
+        self.refresh()
+
+
+class _PropsWatcher(QObject):
+    """Calls back when power-profiles or UPower properties change (D-Bus signals, no polling)."""
+
+    def __init__(self, callback):
+        super().__init__()
+        self._callback = callback
+        bus = QDBusConnection.systemBus()
+        self.connected = all(
+            bus.connect(service, path, "org.freedesktop.DBus.Properties",
+                        "PropertiesChanged", self, SLOT("on_changed(QDBusMessage)"))
+            for service, path in ((core.PPD_BUS, core.PPD_PATH),
+                                  ("org.freedesktop.UPower", "/org/freedesktop/UPower"))
+        )
+
+    @Slot(QDBusMessage)
+    def on_changed(self, msg):
+        # Defer slightly so tuned/firmware state has settled before we read it.
+        QTimer.singleShot(300, self._callback)
+
+
+class _SliderSpin(QWidget):
+    """Slider + spin box kept in sync."""
+
+    def __init__(self, lo, hi, suffix, on_change):
+        super().__init__()
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(lo, hi)
+        self.spin = QSpinBox()
+        self.spin.setRange(lo, hi)
+        self.spin.setSuffix(suffix)
+        self.spin.setMinimumWidth(80)
+        # Typed values: act only on Enter / leaving the box (so typing "150" doesn't
+        # pass through 15 on the way), and snap out-of-range entries to the limit
+        # instead of silently throwing them away.
+        self.spin.setKeyboardTracking(False)
+        self.spin.setCorrectionMode(QAbstractSpinBox.CorrectToNearestValue)
+        self.slider.valueChanged.connect(self.spin.setValue)
+        self.spin.valueChanged.connect(self.slider.setValue)
+        self.spin.valueChanged.connect(lambda _v: on_change())
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.slider)
+        row.addWidget(self.spin)
+
+    def value(self):
+        return self.spin.value()
+
+    def setValue(self, v):
+        self.spin.setValue(v)
+
+
+class ModeTuningEditor(QWidget):
+    def __init__(self, mode, tuning, on_change, source="ac"):
+        super().__init__()
+        self.mode = mode
+        self.source = source
+        self._on_change = on_change
+        self._loading = False
+
+        self.enabled = QCheckBox("Override the firmware for this mode")
+        self.enabled.toggled.connect(self._changed)
+
+        limits = QGroupBox("Power limits (CPU + GPU share these)")
+        lf = QFormLayout(limits)
+        self.limits = {}
+        for k in core.LIMIT_KEYS:
+            lo, hi = core.limit_range(k, source, mode)
+            w = _SliderSpin(lo, hi, " W", lambda k=k: self._limit_changed(k))
+            self.limits[k] = w
+            lf.addRow(core.LIMIT_LABELS[k], w)
+        s, sl, f = core.FIRMWARE_LIMITS[mode]
+        if mode in core.LIMITS_LOCKED:
+            note = ("The firmware keeps adjusting this mode's power limits itself, so they "
+                    "can't be set here. Use Custom mode for fixed limits.")
+        elif mode == core.CUSTOM:
+            note = ("Custom mode's limits are set through Lenovo's own firmware settings "
+                    "and hold under load.")
+        else:
+            where = "" if source == "ac" else " (measured on AC)"
+            note = f"Firmware default{where}: {s} / {sl} / {f} W. Lowest allowed: {core.LIMIT_FLOOR[source]} W."
+        note_label = QLabel(f"<i>{note}</i>")
+        note_label.setWordWrap(True)
+        lf.addRow(note_label)
+        if mode in core.LIMITS_LOCKED:
+            self.enabled.setEnabled(False)
+            self.enabled.setToolTip("Not available: the firmware auto-tunes this mode")
+        elif mode == core.CUSTOM:
+            self.enabled.hide()  # Custom always uses its limits
+
+        # Custom only: CPU temperature limit, always in force (firmware default 100 C).
+        self.temp = None
+        temp_box = None
+        if mode == core.CUSTOM:
+            temp_box = QGroupBox("CPU temperature limit")
+            tf = QFormLayout(temp_box)
+            self.temp = _SliderSpin(*core.TEMP_RANGE, " °C", self._changed)
+            tf.addRow("Limit", self.temp)
+            tnote = QLabel(f"<i>The CPU slows down to stay under this. Firmware default: "
+                           f"{core.TEMP_DEFAULT} °C.</i>")
+            tnote.setWordWrap(True)
+            tf.addRow(tnote)
+
+        uv = QGroupBox("Undervolt")
+        uf = QFormLayout(uv)
+        self.undervolt_on = QCheckBox("Undervolt this mode")
+        self.undervolt_on.toggled.connect(self._changed)
+        self.undervolt = _SliderSpin(core.UNDERVOLT_MIN, 0, "", self._changed)
+        uf.addRow(self.undervolt_on)
+        uf.addRow("Curve Optimizer, all cores", self.undervolt)
+        warn = QLabel("<i>Negative counts lower voltage. Go one or two steps at a time "
+                      "and test under load; too far can freeze or crash the laptop.</i>")
+        warn.setWordWrap(True)
+        uf.addRow(warn)
+
+        clock = QGroupBox("CPU clock")
+        cf = QFormLayout(clock)
+        self.boost = QCheckBox("CPU boost (clocks above base)")
+        self.boost.toggled.connect(self._changed)
+        cf.addRow(self.boost)
+
+        def clock_spin():
+            w = _SliderSpin(core.CLOCK_MIN_MHZ, core.CLOCK_MAX_MHZ, " MHz", self._changed)
+            w.spin.setSingleStep(100)
+            w.slider.setSingleStep(100)
+            w.slider.setPageStep(500)
+            return w
+
+        self.min_clock_on = QCheckBox("Set a minimum CPU clock")
+        self.min_clock_on.toggled.connect(self._changed)
+        self.min_clock = clock_spin()
+        cf.addRow(self.min_clock_on)
+        cf.addRow("Minimum clock", self.min_clock)
+        self.max_clock_on = QCheckBox("Set a maximum CPU clock")
+        self.max_clock_on.toggled.connect(self._changed)
+        self.max_clock = clock_spin()
+        cf.addRow(self.max_clock_on)
+        cf.addRow("Maximum clock", self.max_clock)
+        note = QLabel(f"<i>Unchecked limits use the full range, {core.CLOCK_MIN_MHZ}"
+                      f"–{core.CLOCK_MAX_MHZ} MHz. With boost off the CPU tops out at its "
+                      f"base clock, whatever the maximum says.</i>")
+        note.setWordWrap(True)
+        cf.addRow(note)
+
+        reset = QPushButton("Reset to firmware defaults")
+        reset.clicked.connect(self._reset)
+        reset_row = QHBoxLayout()
+        reset_row.addStretch()
+        reset_row.addWidget(reset)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.enabled)
+        layout.addWidget(limits)
+        if temp_box:
+            layout.addWidget(temp_box)
+        layout.addWidget(uv)
+        layout.addWidget(clock)
+        layout.addLayout(reset_row)
+        layout.addStretch()
+        self.set_tuning(tuning)
+
+    def set_tuning(self, t):
+        self._loading = True
+        self.enabled.setChecked(t["enabled"])
+        for k, w in self.limits.items():
+            w.setValue(t[k])
+        self.undervolt.setValue(t["undervolt"])
+        self.undervolt_on.setChecked(t["undervolt_enabled"])
+        if self.temp:
+            self.temp.setValue(t["temp_limit"])
+        self.min_clock_on.setChecked(t["min_clock_enabled"])
+        self.min_clock.setValue(t["min_clock"])
+        self.max_clock_on.setChecked(t["max_clock_enabled"])
+        self.max_clock.setValue(t["max_clock"])
+        self.boost.setChecked(t["boost"])
+        self._loading = False
+        self._refresh()
+
+    def tuning(self):
+        t = {k: w.value() for k, w in self.limits.items()}
+        t["enabled"] = self.enabled.isChecked()
+        t["undervolt"] = self.undervolt.value()
+        t["undervolt_enabled"] = self.undervolt_on.isChecked()
+        t["temp_limit"] = self.temp.value() if self.temp else core.TEMP_DEFAULT
+        t["min_clock_enabled"] = self.min_clock_on.isChecked()
+        t["min_clock"] = self.min_clock.value()
+        t["max_clock_enabled"] = self.max_clock_on.isChecked()
+        t["max_clock"] = self.max_clock.value()
+        t["boost"] = self.boost.isChecked()
+        return core.normalize_tuning(self.mode, t, self.source)
+
+    def _refresh(self):
+        on = self.enabled.isChecked() and self.mode not in core.LIMITS_LOCKED
+        for w in self.limits.values():
+            w.setEnabled(on)
+        self.undervolt.setEnabled(self.undervolt_on.isChecked())
+        # The clock settings have their own switches, independent of the firmware override.
+        self.min_clock.setEnabled(self.min_clock_on.isChecked())
+        self.max_clock.setEnabled(self.max_clock_on.isChecked())
+
+    def _limit_changed(self, key):
+        # The limit just edited wins: the others move so sustained <= slow <= fast.
+        if self._loading:
+            return
+        t = core.enforce_ladder({k: w.value() for k, w in self.limits.items()}, key)
+        self._loading = True
+        for k, w in self.limits.items():
+            if w.value() != t[k]:
+                w.setValue(t[k])
+        self._loading = False
+        self._changed()
+
+    def _changed(self, *_):
+        if self._loading:
+            return
+        self._refresh()
+        self._on_change()
+
+    def _reset(self):
+        d = core.normalize_tuning(self.mode, core.default_tuning(self.mode), self.source)
+        d["enabled"] = self.enabled.isChecked()
+        d["undervolt_enabled"] = self.undervolt_on.isChecked()
+        # Reset only covers the firmware limits and undervolt; keep the clock settings.
+        t = self.tuning()
+        for k in ("min_clock_enabled", "min_clock", "max_clock_enabled", "max_clock", "boost"):
+            d[k] = t[k]
+        self.set_tuning(d)
+        self._on_change()
+
+
+class TuningPage(QWidget):
+    """Per-mode power limits and undervolt, separately for AC and battery,
+    applied by the service with ryzenadj."""
+
+    def __init__(self):
+        super().__init__()
+        self._dirty = False  # tab changes during set-up already refresh the status
+        self.sources = QTabWidget()
+        self.editors = {}  # (source, mode) -> editor
+        for src in core.SOURCES:
+            tuning = core.load_tuning(src)
+            tabs = QTabWidget()
+            for m in core.SOURCE_MODES[src]:
+                if m in core.SPECIAL_MODES and not core.special_supported(m):
+                    continue
+                ed = ModeTuningEditor(m, tuning[m], self._edited, src)
+                self.editors[(src, m)] = ed
+                tabs.addTab(ed, core.TUNING_LABELS[m])
+            tabs.currentChanged.connect(lambda _i: self.mode_changed())
+            self.sources.addTab(tabs, core.SOURCE_LABELS[src])
+        self.sources.currentChanged.connect(lambda _i: self.mode_changed())
+
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        save = QPushButton("Save")
+        save.clicked.connect(self._save)
+        self.apply = QPushButton()
+        self.apply.clicked.connect(lambda: self._save(apply_now=True))
+        self._proc = None
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(lambda: self._show_status())
+        buttons = QHBoxLayout()
+        buttons.addWidget(refresh)
+        buttons.addStretch()
+        buttons.addWidget(save)
+        buttons.addWidget(self.apply)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.sources)
+        layout.addWidget(self.status)
+        layout.addLayout(buttons)
+
+        # Open on what's in use now.
+        src = core.current_source()
+        self.sources.setCurrentIndex(core.SOURCES.index(src))
+        try:
+            ed = self.editors.get((src, core.effective_mode()))
+            if ed:
+                self.sources.currentWidget().setCurrentWidget(ed)
+        except core.KbdLightError:
+            pass
+        self._dirty = False
+        self.mode_changed()
+
+    def _editor(self):
+        return self.sources.currentWidget().currentWidget()
+
+    def _edited_mode(self):
+        return self._editor().mode
+
+    def _allowed_modes(self):
+        allowed = list(core.available_power_modes())
+        if core.on_ac_power() and core.extreme_writable():
+            allowed.append(core.EXTREME)
+        if core.on_ac_power() and core.custom_available():
+            allowed.append(core.CUSTOM)
+        return allowed
+
+    def mode_changed(self, *_):
+        """The power mode or the tab changed: relabel the apply button, refresh the status."""
+        m = self._edited_mode()
+        label = core.TUNING_LABELS[m]
+        try:
+            current = core.effective_mode()
+        except core.KbdLightError:
+            current = None
+        src = self._editor().source
+        if src != core.current_source():
+            # The other power source's settings: nothing to apply now.
+            self.apply.setText("Save (used on " + ("AC" if src == "ac" else "battery") + ")")
+            self.apply.setToolTip("Applied automatically when you switch power source")
+            self.apply.setEnabled(True)
+        elif m == current:
+            self.apply.setText(f"Save && apply to {label}")
+            self.apply.setToolTip("")
+            self.apply.setEnabled(self._proc is None)
+        else:
+            self.apply.setText(f"Save && switch to {label}")
+            ok = m in self._allowed_modes()
+            self.apply.setEnabled(ok and self._proc is None)
+            self.apply.setToolTip("" if ok else "Only available on AC power")
+        self._show_status("Unsaved changes." if self._dirty else "")
+
+    def _edited(self):
+        self._dirty = True
+        self._show_status("Unsaved changes.")
+
+    def _show_status(self, extra=""):
+        live = core.live_limits()
+        try:
+            mode = core.TUNING_LABELS.get(core.effective_mode(), "?")
+        except core.KbdLightError:
+            mode = "?"
+        mode += " on " + ("AC" if core.current_source() == "ac" else "battery")
+        lim = f"{live[0]} / {live[1]} / {live[2]} W" if live else "unavailable"
+        self.status.setText(f"Current mode: <b>{mode}</b>. Limits in force now "
+                            f"(sustained / slow / fast): <b>{lim}</b>, clock "
+                            f"<b>{core.current_min_clock()}–{core.current_max_clock()} MHz</b>, boost "
+                            f"<b>{'on' if core.current_boost() else 'off'}</b>. {extra}")
+
+    def _save(self, apply_now=False):
+        for src in core.SOURCES:
+            core.save_tuning({m: ed.tuning() for (s, m), ed in self.editors.items() if s == src}, src)
+        for (src, m), ed in self.editors.items():  # show the normalized values
+            ed.set_tuning(core.load_tuning(src)[m])
+        self._dirty = False
+        msg = "Saved."
+        if not apply_now:
+            # Save also updates the mode in use right now (e.g. turning its override
+            # off puts the firmware's limits back). Other modes apply when selected.
+            try:
+                msg += " " + core.apply_tuning()
+            except (core.KbdLightError, OSError, ValueError) as e:
+                msg += f" Could not apply to the current mode: {e}"
+        elif self._editor().source == core.current_source():
+            m = self._edited_mode()
+            try:
+                if m == core.effective_mode():
+                    msg += " Applied " + core.apply_tuning(m)
+                else:
+                    return self._switch_to(m)
+            except (core.KbdLightError, OSError, ValueError) as e:
+                msg += f" Failed: {e}"
+        self._show_status(msg)
+
+    def _switch_to(self, mode):
+        # Switching the mode is enough: once the EC and power mode agree, the service
+        # applies that mode's tuning (applying it here could land before the firmware
+        # switch, which resets the limits).
+        label = core.TUNING_LABELS[mode]
+        if mode not in core.SPECIAL_MODES:
+            core.select_mode(mode)
+            self._show_status(f"Saved. Switched to {label}; its tuning is applied once the mode settles.")
+            return
+        # Extreme / Custom wait for tuned, so run them in the background like the Power mode tab.
+        self._proc = QProcess(self)
+        self._proc.finished.connect(lambda code, _s, m=mode: self._switch_done(code, m))
+        cli = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kbdlight")
+        self._proc.start(sys.executable, [cli, "power", mode])
+        self.mode_changed()
+        self._show_status(f"Saved. Switching to {label}…")
+
+    def _switch_done(self, code, mode):
+        label = core.TUNING_LABELS[mode]
+        err = bytes(self._proc.readAllStandardError()).decode().strip()
+        self._proc = None
+        self.mode_changed()
+        self._show_status(f"Error: {err or 'could not set ' + label}" if code != 0 else
+                          f"Saved. Switched to {label}; its tuning is applied once the mode settles.")
+
+
+class KeyboardPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        cfg = core.load_config()
+
+        self.tabs = QTabWidget()
+        self.editors = {}
+        for name, title in (("ac", "On AC power"), ("battery", "On battery")):
+            ed = ProfileEditor(name, cfg["profiles"][name], self._edited)
+            self.editors[name] = ed
+            self.tabs.addTab(ed, title)
+
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        save = QPushButton("Save")
+        save.clicked.connect(self._save)
+        revert = QPushButton("Apply saved profile")
+        revert.clicked.connect(lambda: self._apply_saved())
+        buttons = QHBoxLayout()
+        buttons.addWidget(revert)
+        buttons.addStretch()
+        buttons.addWidget(save)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs)
+        layout.addWidget(self.status)
+        layout.addLayout(buttons)
+
+        # Debounce live preview so dragging the slider doesn't flood the keyboard.
+        self._preview_timer = QTimer(self, singleShot=True, interval=120)
+        self._preview_timer.timeout.connect(self._preview)
+        self._pending = None
+
+        self.tabs.setCurrentIndex(0 if core.on_ac_power() else 1)
+        self._show_status()
+
+    def _show_status(self, extra=""):
+        found = core.find_device()
+        if not found:
+            dev = "Keyboard not found."
+        elif not core.DRY_RUN and not os.access(found[0], os.R_OK | os.W_OK):
+            dev = f"No access to {found[0]}: install the udev rule (install.sh)."
+        else:
+            dev = f"Keyboard: {found[0]}"
+        power = "AC" if core.on_ac_power() else "battery"
+        self.status.setText(f"{dev}   Power: {power}. {extra}")
+
+    def _edited(self, editor):
+        # Preview only the profile you're editing; the service re-applies the right one on power changes.
+        self._pending = editor
+        self._preview_timer.start()
+
+    def _preview(self):
+        p = self._pending.profile() if self._pending else None
+        if p is None:
+            return
+        try:
+            core.apply_profile(p)
+            self._show_status("Previewing (not saved).")
+        except (core.KbdLightError, OSError) as e:
+            self._show_status(f"Error: {e}")
+
+    def _save(self):
+        cfg = core.load_config()
+        for name, ed in self.editors.items():
+            p = ed.profile()
+            if p is None:
+                self.tabs.setCurrentWidget(ed)
+                self._show_status("Enter a full 6-digit hex colour first.")
+                return
+            cfg["profiles"][name] = p
+        core.save_config(cfg)
+        self._apply_saved("Saved.")
+
+    def _apply_saved(self, msg=""):
+        try:
+            name = core.apply_current()
+            self._show_status(f"{msg} Applied {name} profile.".strip())
+        except (core.KbdLightError, OSError) as e:
+            self._show_status(f"Error: {e}")
+
+    def restore_saved(self):
+        # Don't leave an unsaved preview on the keyboard.
+        try:
+            core.apply_current()
+        except (core.KbdLightError, OSError):
+            pass
+
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Legion 7a")
+        self.power = PowerPage()
+        self.tuning = TuningPage()
+        self.keyboard = KeyboardPage()
+        self.power.on_refresh = self.tuning.mode_changed
+        self.pages = QTabWidget()
+        if not core.model_supported():
+            warn = QLabel(f"<b>Unsupported laptop:</b> this app is made only for the "
+                          f"{core.SUPPORTED_MODEL}. Detected: {core.machine_model()}. "
+                          f"Power and tuning settings may not work or may be unsafe here.")
+            warn.setWordWrap(True)
+            warn.setStyleSheet("background:#5c1a1a; color:white; padding:6px;")
+        self.pages.addTab(self.power, "Power mode")
+        self.pages.addTab(self.tuning, "Tuning")
+        self.pages.addTab(self.keyboard, "Keyboard")
+        outer = QVBoxLayout(self)
+        if not core.model_supported():
+            outer.addWidget(warn)
+        outer.addWidget(self.pages)
+
+    def changeEvent(self, ev):
+        if ev.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.power.refresh()
+        super().changeEvent(ev)
+
+    def closeEvent(self, ev):
+        self.keyboard.restore_saved()
+        super().closeEvent(ev)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("legion7a")
+    app.setApplicationDisplayName("Legion 7a")
+    here = os.path.dirname(os.path.realpath(__file__))
+    # A local legion7a.png (your own icon, not in the repo) wins over the bundled SVG.
+    fallback = next((os.path.join(here, f) for f in ("legion7a.png", "legion7a.svg")
+                     if os.path.exists(os.path.join(here, f))), "")
+    app.setWindowIcon(QIcon.fromTheme("legion7a", QIcon(fallback)))
+    app.setDesktopFileName("legion7a")
+    w = Window()
+    w.resize(580, 660)
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

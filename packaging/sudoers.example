@@ -1,0 +1,7 @@
+# Legion 7a: let members of wheel run the two tools the app uses without a
+# password prompt. ryzenadj sets power limits, current limits, temperature
+# limit and undervolt; cpupower sets CPU boost and clock limits.
+#
+# Install with:  sudo install -m440 sudoers.example /etc/sudoers.d/legion7a
+# then check:    sudo visudo -c
+%wheel ALL=(root) NOPASSWD: /usr/bin/ryzenadj, /usr/bin/cpupower

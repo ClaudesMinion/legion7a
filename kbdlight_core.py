@@ -1,0 +1,1058 @@
+"""Core of kbdlight: talk to a HID LampArray keyboard and manage AC/battery profiles.
+
+The Legion 7 15ASH11 keyboard controller (ITE 048d:c115) exposes a standard
+HID LampArray interface (usage page 0x59, the protocol behind Windows
+"Dynamic Lighting"). We use it through /dev/hidrawN feature reports, so no
+third-party libraries are needed.
+"""
+
+import fcntl
+import json
+import os
+import struct
+import sys
+from pathlib import Path
+
+PREFERRED_VID = 0x048D
+PREFERRED_PID = 0xC115
+
+LAMPARRAY_PAGE = 0x59
+# LampArray collection usages -> what we call them
+USAGE_ATTRIBUTES = 0x02       # LampArrayAttributesReport (get)
+USAGE_RANGE_UPDATE = 0x60     # LampRangeUpdateReport (set)
+USAGE_CONTROL = 0x70          # LampArrayControlReport (set AutonomousMode)
+DEFAULT_REPORT_IDS = {USAGE_ATTRIBUTES: 1, USAGE_RANGE_UPDATE: 5, USAGE_CONTROL: 6}
+
+LAMP_UPDATE_COMPLETE = 0x01
+
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "kbdlight"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+
+DRY_RUN = os.environ.get("KBDLIGHT_DRY_RUN") == "1"
+
+# ---------------------------------------------------------------- supported hardware
+# Built and tested only on the Lenovo Legion 7 15ASH11 (machine type 83V9) with
+# an AMD Ryzen AI Max (Strix Halo) APU. The power-table fields, firmware modes,
+# current limits and keyboard device are specific to it.
+SUPPORTED_MODEL = "Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max)"
+SUPPORTED_PRODUCTS = {"83V9"}
+VERIFIED_BIOS = "UACN28WW"  # every setting was checked on this BIOS (EC 1.27)
+
+
+def bios_version() -> str:
+    try:
+        return Path("/sys/class/dmi/id/bios_version").read_text().strip()
+    except OSError:
+        return "?"
+
+
+def machine_model() -> str:
+    def dmi(name):
+        try:
+            return Path(f"/sys/class/dmi/id/{name}").read_text().strip()
+        except OSError:
+            return "?"
+    return f"{dmi('sys_vendor')} {dmi('product_version')} ({dmi('product_name')})"
+
+
+def model_supported() -> bool:
+    try:
+        return Path("/sys/class/dmi/id/product_name").read_text().strip() in SUPPORTED_PRODUCTS
+    except OSError:
+        return False
+
+
+# The keyboard brightness has 8 steps (12.5 % each); stored as a percentage.
+BRIGHTNESS_LEVELS = 8
+
+
+def level_to_percent(level: int) -> int:
+    return round(max(0, min(BRIGHTNESS_LEVELS, level)) * 100 / BRIGHTNESS_LEVELS)
+
+
+def percent_to_level(percent: int) -> int:
+    """Nearest step; anything above 0 is at least step 1."""
+    if percent <= 0:
+        return 0
+    return max(1, round(percent * BRIGHTNESS_LEVELS / 100))
+
+
+DEFAULT_PROFILE = {"enabled": True, "builtin": False, "color": "#FFFFFF", "brightness": 100}
+DEFAULT_CONFIG = {
+    "profiles": {
+        "ac": dict(DEFAULT_PROFILE),
+        "battery": {"enabled": False, "builtin": False, "color": "#FFFFFF", "brightness": 30},
+    }
+}
+
+
+class KbdLightError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- ioctl helpers
+
+def _ioc(direction, nr, size):
+    return (direction << 30) | (size << 16) | (ord("H") << 8) | nr
+
+
+def _hidiocsfeature(size):
+    return _ioc(3, 0x06, size)
+
+
+def _hidiocgfeature(size):
+    return _ioc(3, 0x07, size)
+
+
+# ---------------------------------------------------------------- descriptor parsing
+
+def parse_report_ids(descriptor: bytes) -> dict:
+    """Map LampArray collection usages to their report IDs."""
+    ids = {}
+    usage_page = 0
+    report_id = 0
+    last_usage = None
+    i = 0
+    while i < len(descriptor):
+        prefix = descriptor[i]
+        if prefix == 0xFE:  # long item
+            if i + 1 >= len(descriptor):
+                break
+            i += 3 + descriptor[i + 1]
+            continue
+        size = (0, 1, 2, 4)[prefix & 0x03]
+        item_type = (prefix >> 2) & 0x03
+        tag = prefix >> 4
+        data = int.from_bytes(descriptor[i + 1:i + 1 + size], "little")
+        i += 1 + size
+        if item_type == 1:  # global
+            if tag == 0x0:
+                usage_page = data
+            elif tag == 0x8:
+                report_id = data
+        elif item_type == 2:  # local
+            if tag == 0x0:
+                if size == 4:
+                    last_usage = (data >> 16, data & 0xFFFF)
+                else:
+                    last_usage = (usage_page, data)
+        elif item_type == 0:  # main
+            if tag == 0xA and last_usage and last_usage[0] == LAMPARRAY_PAGE:
+                ids.setdefault(last_usage[1], report_id)
+            last_usage = None
+    return ids
+
+
+def descriptor_is_lamparray(descriptor: bytes) -> bool:
+    # Top-level collection should be Usage Page 0x59, Usage 0x01 (LampArray)
+    return descriptor[:2] == bytes([0x05, LAMPARRAY_PAGE])
+
+
+# ---------------------------------------------------------------- device discovery
+
+def _read_uevent(path: Path) -> dict:
+    out = {}
+    try:
+        for line in path.read_text().splitlines():
+            k, _, v = line.partition("=")
+            out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def find_device():
+    """Return (devnode, descriptor, vid, pid) of the LampArray keyboard, or None."""
+    candidates = []
+    for h in sorted(Path("/sys/class/hidraw").glob("hidraw*")):
+        try:
+            desc = (h / "device" / "report_descriptor").read_bytes()
+        except OSError:
+            continue
+        if not descriptor_is_lamparray(desc):
+            continue
+        hid_id = _read_uevent(h / "device" / "uevent").get("HID_ID", "0:0:0").split(":")
+        try:
+            vid, pid = int(hid_id[1], 16), int(hid_id[2], 16)
+        except (IndexError, ValueError):
+            vid = pid = 0
+        preferred = (vid, pid) == (PREFERRED_VID, PREFERRED_PID)
+        candidates.append((not preferred, f"/dev/{h.name}", desc, vid, pid))
+    if not candidates:
+        return None
+    candidates.sort()
+    _, node, desc, vid, pid = candidates[0]
+    return node, desc, vid, pid
+
+
+# ---------------------------------------------------------------- device
+
+class LampArray:
+    def __init__(self):
+        found = find_device()
+        if not found:
+            raise KbdLightError("No HID LampArray keyboard found under /sys/class/hidraw.")
+        self.node, desc, self.vid, self.pid = found
+        ids = dict(DEFAULT_REPORT_IDS)
+        ids.update({k: v for k, v in parse_report_ids(desc).items() if k in ids})
+        self.report_ids = ids
+        self._fd = None
+        self._lamp_count = None
+
+    def __enter__(self):
+        if not DRY_RUN:
+            try:
+                self._fd = os.open(self.node, os.O_RDWR)
+            except PermissionError:
+                raise KbdLightError(
+                    f"No permission to open {self.node}. Install the udev rule "
+                    "(see install.sh) and log out and back in, or replug."
+                ) from None
+        return self
+
+    def __exit__(self, *exc):
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+    def _set_feature(self, payload: bytes):
+        if DRY_RUN:
+            print(f"[dry-run] SET_FEATURE {self.node}: {payload.hex(' ')}", file=sys.stderr)
+            return
+        buf = bytearray(payload)
+        fcntl.ioctl(self._fd, _hidiocsfeature(len(buf)), buf)
+
+    def _get_feature(self, report_id: int, size: int = 64) -> bytes:
+        if DRY_RUN:
+            # pretend 24 lamps
+            return bytes([report_id]) + struct.pack("<H", 24) + bytes(size - 3)
+        buf = bytearray(size)
+        buf[0] = report_id
+        n = fcntl.ioctl(self._fd, _hidiocgfeature(size), buf, True)
+        return bytes(buf[:n] if isinstance(n, int) and n > 0 else buf)
+
+    @property
+    def lamp_count(self) -> int:
+        if self._lamp_count is None:
+            rid = self.report_ids[USAGE_ATTRIBUTES]
+            data = self._get_feature(rid)
+            count = struct.unpack_from("<H", data, 1)[0]
+            if count == 0:
+                raise KbdLightError("Keyboard reported 0 lamps.")
+            self._lamp_count = count
+        return self._lamp_count
+
+    def set_autonomous(self, on: bool):
+        rid = self.report_ids[USAGE_CONTROL]
+        self._set_feature(bytes([rid, 1 if on else 0]))
+
+    def fill(self, r: int, g: int, b: int, intensity: int = 255):
+        rid = self.report_ids[USAGE_RANGE_UPDATE]
+        payload = struct.pack(
+            "<BBHHBBBB", rid, LAMP_UPDATE_COMPLETE, 0, self.lamp_count - 1, r, g, b, intensity
+        )
+        self._set_feature(payload)
+
+
+# ---------------------------------------------------------------- profiles
+
+def parse_hex(color: str):
+    c = color.strip().lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    if len(c) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in c):
+        raise ValueError(f"Bad hex colour: {color!r} (use e.g. #FF8800)")
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def normalize_profile(p: dict) -> dict:
+    out = dict(DEFAULT_PROFILE)
+    out.update(p or {})
+    out["brightness"] = level_to_percent(percent_to_level(max(0, min(100, int(out["brightness"])))))
+    r, g, b = parse_hex(out["color"])
+    out["color"] = f"#{r:02X}{g:02X}{b:02X}"
+    out["enabled"] = bool(out["enabled"])
+    out["builtin"] = bool(out["builtin"])
+    return out
+
+
+def load_config() -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+        for name in ("ac", "battery"):
+            if name in data.get("profiles", {}):
+                cfg["profiles"][name] = normalize_profile(data["profiles"][name])
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError) as e:
+        print(f"kbdlight: ignoring unreadable config ({e})", file=sys.stderr)
+    return cfg
+
+
+def save_config(cfg: dict):
+    # Merge into the existing file so other sections (e.g. "tuning") are kept.
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        data = {}
+    data.update(cfg)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(CONFIG_FILE)
+
+
+def on_ac_power() -> bool:
+    """True if any mains adapter is online (no mains supply found -> assume AC)."""
+    found_mains = False
+    for ps in Path("/sys/class/power_supply").iterdir():
+        try:
+            if (ps / "type").read_text().strip() != "Mains":
+                continue
+            found_mains = True
+            if (ps / "online").read_text().strip() == "1":
+                return True
+        except OSError:
+            continue
+    return not found_mains
+
+
+def current_profile_name() -> str:
+    return "ac" if on_ac_power() else "battery"
+
+
+def apply_profile(profile: dict):
+    p = normalize_profile(profile)
+    with LampArray() as dev:
+        if p["builtin"]:
+            dev.set_autonomous(True)
+            return
+        dev.set_autonomous(False)
+        if not p["enabled"] or p["brightness"] == 0:
+            dev.fill(0, 0, 0, 0)
+            return
+        r, g, b = parse_hex(p["color"])
+        k = p["brightness"] / 100.0
+        dev.fill(round(r * k), round(g * k), round(b * k), 255)
+
+
+def apply_current() -> str:
+    name = current_profile_name()
+    apply_profile(load_config()["profiles"][name])
+    return name
+
+
+# ---------------------------------------------------------------- power mode
+# Goes through the power-profiles D-Bus API (served here by tuned-ppd), the same
+# switch KDE uses, so tuned, KDE and this app all agree. No root needed for the
+# active session user (polkit: allow_active=yes).
+
+PPD_BUS = "org.freedesktop.UPower.PowerProfiles"
+PPD_PATH = "/org/freedesktop/UPower/PowerProfiles"
+PPD_IFACE = "org.freedesktop.UPower.PowerProfiles"
+POWER_MODES = ("power-saver", "balanced", "performance")
+POWER_MODE_LABELS = {"power-saver": "Power saver", "balanced": "Balanced", "performance": "Performance"}
+
+
+def _ppd_props():
+    import dbus
+    obj = dbus.SystemBus().get_object(PPD_BUS, PPD_PATH)
+    return dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+
+
+def get_power_mode() -> str:
+    try:
+        return str(_ppd_props().Get(PPD_IFACE, "ActiveProfile"))
+    except Exception as e:  # dbus.DBusException and friends
+        raise KbdLightError(f"Power profiles service not available: {e}") from None
+
+
+def available_power_modes():
+    """The EC only offers Performance on AC (Fn+Q cycles 2 modes on battery, 3 on AC)."""
+    return POWER_MODES if on_ac_power() else ("power-saver", "balanced")
+
+
+def set_power_mode(mode: str):
+    if mode not in POWER_MODES:
+        raise ValueError(f"Unknown power mode {mode!r} (use {', '.join(POWER_MODES)})")
+    if mode not in available_power_modes():
+        raise KbdLightError(f"{POWER_MODE_LABELS[mode]} is only available on AC power")
+    if DRY_RUN:
+        print(f"[dry-run] set power mode {mode}", file=sys.stderr)
+        return
+    import dbus
+    try:
+        _ppd_props().Set(PPD_IFACE, "ActiveProfile", dbus.String(mode))
+    except Exception as e:
+        raise KbdLightError(f"Could not set power mode: {e}") from None
+
+
+def tuned_profile_for(mode: str) -> str:
+    """Which tuned profile tuned-ppd maps a power mode to right now (informational)."""
+    import configparser
+    cp = configparser.ConfigParser()
+    cp.read(["/usr/lib/tuned/ppd.conf", "/etc/tuned/ppd.conf"])
+    if not on_ac_power() and cp.has_option("battery", mode):
+        return cp.get("battery", mode)
+    return cp.get("profiles", mode, fallback="?")
+
+
+def platform_profile() -> str:
+    try:
+        return Path("/sys/firmware/acpi/platform_profile").read_text().strip()
+    except OSError:
+        return "?"
+
+
+# ---------------------------------------------------------------- Fn+Q sync
+# Fn+Q changes only the Lenovo firmware handler (lenovo-wmi-gamezone). With amd-pmf
+# also registered, the combined /sys/firmware/acpi/platform_profile then reads
+# "custom", which tuned-ppd ignores. kbdlightd watches the Lenovo handler itself.
+
+FIRMWARE_TO_POWER_MODE = {
+    "low-power": "power-saver",
+    "quiet": "power-saver",
+    "balanced": "balanced",
+    "balanced-performance": "performance",
+    "performance": "performance",
+    "max-power": "performance",
+    "custom": "performance",  # Custom mode rides on performance, like Extreme
+}
+
+
+def lenovo_profile_path():
+    for d in Path("/sys/class/platform-profile").glob("platform-profile-*"):
+        try:
+            if (d / "name").read_text().strip() == "lenovo-wmi-gamezone":
+                return d / "profile"
+        except OSError:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------- Extreme mode
+# The Lenovo firmware's "max-power" mode (purple Fn+Q light). powerprofilesctl and
+# tuned only know three modes, so Extreme rides on top of "performance": switch
+# to performance first, wait for tuned to finish writing the firmware, then set
+# max-power on the Lenovo handler directly.
+
+EXTREME = "extreme"
+EXTREME_FIRMWARE = "max-power"
+# Custom mode: the firmware runs fixed power limits set through Lenovo's own
+# settings (no auto-tuning, unlike Balanced). Picked by hand only, AC only.
+CUSTOM = "custom"
+CUSTOM_FIRMWARE = "custom"
+SPECIAL_FIRMWARE = {EXTREME: EXTREME_FIRMWARE, CUSTOM: CUSTOM_FIRMWARE}
+LENOVO_ATTRS = Path("/sys/class/firmware-attributes/lenovo-wmi-other-0/attributes")
+LIMIT_ATTRS = {"sustained": "ppt_pl1_spl", "slow": "ppt_pl2_sppt", "fast": "ppt_pl3_fppt"}
+# Custom mode leaves the core current limits at low defaults (TDC 40 A, EDC 50 A),
+# which caps the GPU far below the power limits. Performance and Extreme both use
+# TDC 160 A / EDC 270 A, so Custom gets the same. Power-table fields 12 and 36.
+CUSTOM_CURRENT = {"tdc": 160, "edc": 270}
+CURRENT_FIELDS = {"tdc": 12, "edc": 36}
+# CPU temperature limit (Tctl, power-table field 18). Every firmware mode uses
+# 100 C; Custom lets you pick 60-100 C, sent with ryzenadj --tctl-temp.
+TEMP_FIELD = 18
+TEMP_DEFAULT = 100
+TEMP_RANGE = (60, 100)
+
+
+def live_temp_limit():
+    try:
+        b = Path("/sys/kernel/ryzen_smu_drv/pm_table").read_bytes()
+        return round(struct.unpack_from(f"<{TEMP_FIELD + 1}f", b)[TEMP_FIELD])
+    except (OSError, struct.error):
+        return None
+CURRENT_FLAGS = {"tdc": "--vrm-current", "edc": "--vrmmax-current"}
+
+
+def live_current_limits():
+    """{"tdc": A, "edc": A} currently enforced by the SMU, or None."""
+    try:
+        b = Path("/sys/kernel/ryzen_smu_drv/pm_table").read_bytes()
+        n = max(CURRENT_FIELDS.values()) + 1
+        f = struct.unpack_from(f"<{n}f", b)
+        return {k: round(f[i]) for k, i in CURRENT_FIELDS.items()}
+    except (OSError, struct.error):
+        return None
+
+
+def lenovo_profile() -> str:
+    path = lenovo_profile_path()
+    try:
+        return path.read_text().strip() if path else "?"
+    except OSError:
+        return "?"
+
+
+def extreme_supported() -> bool:
+    path = lenovo_profile_path()
+    try:
+        return bool(path) and EXTREME_FIRMWARE in (path.parent / "choices").read_text().split()
+    except OSError:
+        return False
+
+
+def extreme_writable() -> bool:
+    path = lenovo_profile_path()
+    return bool(path) and os.access(path, os.W_OK)
+
+
+def extreme_active() -> bool:
+    return lenovo_profile() == EXTREME_FIRMWARE
+
+
+def special_supported(mode) -> bool:
+    path = lenovo_profile_path()
+    try:
+        return bool(path) and SPECIAL_FIRMWARE[mode] in (path.parent / "choices").read_text().split()
+    except OSError:
+        return False
+
+
+def custom_limits_writable() -> bool:
+    return all(os.access(LENOVO_ATTRS / a / "current_value", os.W_OK) for a in LIMIT_ATTRS.values())
+
+
+def custom_available() -> bool:
+    """Custom can be selected: firmware offers it, and we may write the profile and its limits."""
+    return special_supported(CUSTOM) and extreme_writable() and custom_limits_writable()
+
+
+def custom_active() -> bool:
+    return lenovo_profile() == CUSTOM_FIRMWARE
+
+
+def _attr(name, field, fallback):
+    try:
+        return int((LENOVO_ATTRS / name / field).read_text())
+    except (OSError, ValueError):
+        return fallback
+
+
+def custom_limits():
+    """(sustained, slow, fast) W set in Lenovo's custom-mode settings, or None."""
+    vals = [_attr(a, "current_value", None) for a in LIMIT_ATTRS.values()]
+    return None if None in vals else tuple(vals)
+
+
+def set_custom_limits(limits):
+    """Write Lenovo's custom-mode limits. Returns the attributes written."""
+    written = []
+    for (k, attr), v in zip(LIMIT_ATTRS.items(), limits):
+        path = LENOVO_ATTRS / attr / "current_value"
+        if DRY_RUN:
+            print(f"[dry-run] {attr} = {v}", file=sys.stderr)
+            written.append(f"{k} {v} W")
+            continue
+        try:
+            path.write_text(str(v))
+        except OSError as e:
+            raise KbdLightError(
+                f"could not set {attr}: {e} (install 72-legion7a-custom.rules, see system-install.sh)"
+            ) from None
+        written.append(f"{k} {v} W")
+    return written
+
+
+class _TunedWaiter:
+    """Wait for tuned's profile_changed D-Bus signal (no polling). Subscribe before
+    triggering the switch, then call wait()."""
+
+    def __init__(self, timeout_s=10):
+        import dbus
+        from dbus.mainloop.glib import DBusGMainLoop
+        from gi.repository import GLib
+
+        self._GLib = GLib
+        self._timeout_s = timeout_s
+        self._loop = GLib.MainLoop()
+        self._done = False
+        self._bus = dbus.SystemBus(mainloop=DBusGMainLoop(), private=True)
+        self._match = self._bus.add_signal_receiver(
+            self._on_signal, signal_name="profile_changed",
+            dbus_interface="com.redhat.tuned.control", path="/Tuned",
+        )
+
+    def _on_signal(self, *_):
+        self._done = True
+        self._loop.quit()
+
+    def _on_timeout(self):
+        self._loop.quit()
+        return False
+
+    def wait(self) -> bool:
+        if not self._done:
+            tid = self._GLib.timeout_add_seconds(self._timeout_s, self._on_timeout)  # safety cap
+            self._loop.run()
+            if self._done:
+                self._GLib.source_remove(tid)
+        self._match.remove()
+        self._bus.close()
+        return self._done
+
+
+def set_extreme():
+    return set_special(EXTREME)
+
+
+def set_special(mode):
+    """Switch to Extreme or Custom: both sit on top of power mode performance."""
+    label = TUNING_LABELS[mode]
+    if not special_supported(mode):
+        raise KbdLightError(f"This firmware doesn't offer {label} mode")
+    if not on_ac_power():
+        raise KbdLightError(f"{label} is only available on AC power")
+    if not extreme_writable() and not DRY_RUN:
+        raise KbdLightError(
+            f"No permission to set {label}: install 71-legion7a-extreme.rules (see install.sh)"
+        )
+    if DRY_RUN:
+        print(f"[dry-run] set power mode performance, then {SPECIAL_FIRMWARE[mode]}", file=sys.stderr)
+        return
+    if get_power_mode() != "performance":
+        set_power_mode("performance")
+    lenovo_profile_path().write_text(SPECIAL_FIRMWARE[mode])
+
+
+# ---------------------------------------------------------------- per-mode tuning
+# Optional power limits and undervolt per mode, applied with ryzenadj (passwordless
+# sudo is set up for it) on top of the firmware's own limits for that mode.
+
+TUNING_MODES = ("power-saver", "balanced", "performance", EXTREME, CUSTOM)
+TUNING_LABELS = {**POWER_MODE_LABELS, EXTREME: "Extreme", CUSTOM: "Custom"}
+# The firmware keeps adjusting these modes' limits itself (auto-tuning), so the
+# app doesn't offer power limits for them; Custom mode is the way to fix limits.
+LIMITS_LOCKED = ("balanced", "performance")
+
+# Measured from the SMU on AC (sustained, slow, fast) in watts.
+FIRMWARE_LIMITS = {
+    "power-saver": (45, 60, 71),
+    "balanced": (55, 70, 81),
+    "performance": (85, 100, 115),
+    EXTREME: (120, 140, 160),
+    CUSTOM: (85, 100, 115),  # Lenovo's custom-mode settings as first found
+}
+LIMIT_KEYS = ("sustained", "slow", "fast")
+LIMIT_LABELS = {"sustained": "Sustained (STAPM)", "slow": "Slow PPT", "fast": "Fast PPT"}
+LIMIT_RANGES = {"sustained": (15, 125), "slow": (15, 145), "fast": (15, 165)}  # firmware maxima
+# Lowest limit the chip actually holds: on AC it won't go below ~23 W (it drew
+# 22.9 W under load with 15 W set). Battery's floor is a guess until measured.
+LIMIT_FLOOR = {"ac": 23, "battery": 15}
+
+
+def limit_range(key, source="ac", mode=None):
+    if mode == CUSTOM:  # Lenovo's own ranges for its custom-mode settings
+        lo, hi = {"sustained": (40, 125), "slow": (55, 145), "fast": (66, 165)}[key]
+        return _attr(LIMIT_ATTRS[key], "min_value", lo), _attr(LIMIT_ATTRS[key], "max_value", hi)
+    return LIMIT_FLOOR[source], LIMIT_RANGES[key][1]
+UNDERVOLT_MIN = -20
+RYZENADJ_FLAGS = {"sustained": "--stapm-limit", "slow": "--slow-limit", "fast": "--fast-limit"}
+
+
+def _cpuinfo_mhz(name, fallback):
+    try:
+        return int(Path(f"/sys/devices/system/cpu/cpu0/cpufreq/{name}").read_text()) // 1000
+    except (OSError, ValueError):
+        return fallback
+
+
+CLOCK_MIN_MHZ = _cpuinfo_mhz("cpuinfo_min_freq", 620)
+# amd_pstate_max_freq is the real top clock; cpuinfo_max_freq shrinks while boost is off.
+CLOCK_MAX_MHZ = _cpuinfo_mhz("amd_pstate_max_freq", 0) or _cpuinfo_mhz("cpuinfo_max_freq", 5151)
+
+
+def default_tuning(mode):
+    s, sl, f = FIRMWARE_LIMITS[mode]
+    if mode == CUSTOM:
+        s, sl, f = custom_limits() or (s, sl, f)  # start from what Lenovo's settings hold
+    # Defaults reproduce what the legion-* tuned profiles used to set.
+    fast = mode in ("performance", EXTREME, CUSTOM)
+    return {"enabled": mode == CUSTOM, "sustained": s, "slow": sl, "fast": f,
+            "undervolt_enabled": False, "undervolt": 0, "temp_limit": TEMP_DEFAULT,
+            "min_clock_enabled": fast, "min_clock": 1800,
+            "max_clock_enabled": mode == "power-saver", "max_clock": 1800 if mode == "power-saver" else CLOCK_MAX_MHZ,
+            "boost": fast}
+
+
+def enforce_ladder(t, key):
+    """Keep sustained <= slow <= fast with `key` as set: limits below it are lowered
+    to it if they're higher, limits above it raised to it if they're lower."""
+    i = LIMIT_KEYS.index(key)
+    v = t[key]
+    for k in LIMIT_KEYS[:i]:
+        t[k] = min(t[k], v)
+    for k in LIMIT_KEYS[i + 1:]:
+        t[k] = max(t[k], v)
+    return t
+
+
+def normalize_tuning(mode, t, source="ac"):
+    out = default_tuning(mode)
+    t = dict(t or {})
+    if "undervolt" in t and "undervolt_enabled" not in t:
+        # Older settings: the undervolt was switched by the firmware override.
+        t["undervolt_enabled"] = bool(t.get("enabled")) and int(t["undervolt"]) != 0
+    out.update(t)
+    out["enabled"] = bool(out["enabled"])
+    if mode in LIMITS_LOCKED:
+        out["enabled"] = False  # the firmware won't hold limits in these modes
+    elif mode == CUSTOM:
+        out["enabled"] = True  # setting the limits is what Custom is for
+    for k in LIMIT_KEYS:
+        lo, hi = limit_range(k, source, mode)
+        out[k] = max(lo, min(hi, int(out[k])))
+    # Keep the ladder sane: sustained <= slow <= fast.
+    out["slow"] = max(out["slow"], out["sustained"])
+    out["fast"] = max(out["fast"], out["slow"])
+    out["undervolt"] = max(UNDERVOLT_MIN, min(0, int(out["undervolt"])))
+    out["undervolt_enabled"] = bool(out["undervolt_enabled"])
+    out["temp_limit"] = max(TEMP_RANGE[0], min(TEMP_RANGE[1], int(out["temp_limit"])))
+    out["boost"] = bool(out["boost"])
+    for k in ("min_clock", "max_clock"):
+        out[k + "_enabled"] = bool(out[k + "_enabled"])
+        out[k] = max(CLOCK_MIN_MHZ, min(CLOCK_MAX_MHZ, int(out[k])))
+    if out["min_clock_enabled"] and out["max_clock_enabled"]:
+        out["max_clock"] = max(out["max_clock"], out["min_clock"])
+    return out
+
+
+# Tuning is kept separately for AC and battery. On battery the EC only offers
+# power saver and balanced, so that's all the battery set has.
+SOURCES = ("ac", "battery")
+SOURCE_LABELS = {"ac": "AC power", "battery": "Battery"}
+SOURCE_MODES = {"ac": TUNING_MODES, "battery": ("power-saver", "balanced")}
+SPECIAL_MODES = (EXTREME, CUSTOM)
+
+
+def current_source() -> str:
+    return "ac" if on_ac_power() else "battery"
+
+
+def _raw_tuning():
+    try:
+        raw = json.loads(CONFIG_FILE.read_text()).get("tuning", {})
+    except (FileNotFoundError, ValueError, OSError):
+        raw = {}
+    if raw and not any(k in raw for k in SOURCES):
+        # Older config: one set for both. It becomes AC's, and battery starts as a copy.
+        raw = {"ac": raw, "battery": {m: raw[m] for m in SOURCE_MODES["battery"] if m in raw}}
+    return raw
+
+
+def load_tuning(source=None):
+    """Per-mode tuning for a power source (default: the current one).
+    Always has every mode; modes a source can't use just hold defaults."""
+    source = source or current_source()
+    raw = _raw_tuning().get(source, {})
+    return {m: normalize_tuning(m, raw.get(m), source) for m in TUNING_MODES}
+
+
+def save_tuning(tuning, source=None):
+    """Save one source's tuning (dict of mode -> settings); the other source is kept."""
+    source = source or current_source()
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        data = load_config()
+    raw = _raw_tuning()
+    all_sets = {src: {m: normalize_tuning(m, raw.get(src, {}).get(m), src) for m in SOURCE_MODES[src]}
+                for src in SOURCES}
+    all_sets[source] = {m: normalize_tuning(m, tuning.get(m), source) for m in SOURCE_MODES[source]}
+    data["tuning"] = all_sets
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(CONFIG_FILE)
+
+
+def effective_mode() -> str:
+    fw = lenovo_profile()
+    for mode, name in SPECIAL_FIRMWARE.items():
+        if fw == name:
+            return mode
+    return get_power_mode()
+
+
+def _co_value(steps: int) -> int:
+    # ryzenadj takes negative Curve Optimizer counts as 0x100000 - |steps|.
+    return steps if steps >= 0 else 0x100000 + steps
+
+
+# The Curve Optimizer value can't be read back, so the last one sent is recorded
+# here. /dev/shm is cleared on reboot, when the CPU is back to 0 as well.
+CO_RECORD = Path("/dev/shm/legion7a-coall")
+
+
+def sent_undervolt():
+    """Last undervolt sent (0 after a reboot), or None if unknown (e.g. after resume)."""
+    try:
+        v = CO_RECORD.read_text().strip()
+    except OSError:
+        return 0
+    try:
+        return int(v)
+    except ValueError:
+        return None
+
+
+def forget_undervolt():
+    """Mark the CPU's undervolt as unknown, so the next apply sends it again."""
+    if not DRY_RUN:
+        try:
+            CO_RECORD.write_text("unknown")
+        except OSError:
+            pass
+
+
+# Custom limits we sent and that may still be in force ("s,sl,f"); cleared once the
+# firmware's own limits are put back. Also on /dev/shm, so a reboot clears it.
+LIMITS_RECORD = Path("/dev/shm/legion7a-limits")
+# Firmware limits seen right after each mode switch (before our tuning lands), so
+# the real per-source values replace the AC table above once they've been seen.
+FW_LIMITS_CACHE = CONFIG_DIR / "firmware_limits.json"
+
+
+def firmware_limits(mode, source="ac"):
+    try:
+        v = json.loads(FW_LIMITS_CACHE.read_text())[source][mode]
+        return tuple(int(x) for x in v)
+    except (OSError, ValueError, KeyError, TypeError):
+        return FIRMWARE_LIMITS[mode]
+
+
+def remember_firmware_limits(mode, source, limits):
+    if not limits or DRY_RUN:
+        return
+    try:
+        if tuple(int(x) for x in LIMITS_RECORD.read_text().split(",")) == tuple(limits):
+            return  # still our own custom limits (the firmware didn't reset them)
+    except (OSError, ValueError):
+        pass
+    try:
+        data = json.loads(FW_LIMITS_CACHE.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault(source, {})[mode] = list(limits)
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        FW_LIMITS_CACHE.write_text(json.dumps(data, indent=2) + "\n")
+    except OSError:
+        pass
+
+
+def custom_limits_sent() -> bool:
+    return LIMITS_RECORD.exists()
+
+
+def undervolt_target(t) -> int:
+    """The Curve Optimizer count a mode wants: its own switch, independent of the limits."""
+    return t["undervolt"] if t["undervolt_enabled"] else 0
+
+
+def tuning_command(mode, tuning=None, only_changed=False, source=None):
+    """ryzenadj arguments for a mode, or None if there's nothing to send.
+
+    With only_changed, limits already in force and an undervolt already sent are
+    left out: every ryzenadj message talks to the chip's SMU without coordinating
+    with the graphics driver, so the fewer the better."""
+    tuning = tuning or load_tuning()
+    t = tuning[mode]
+    args = []
+    target = None
+    if mode == CUSTOM:
+        # Custom's power limits go through Lenovo's settings, not ryzenadj; only
+        # the current limits it leaves low are raised here.
+        live = live_current_limits() if only_changed else None
+        for k, amps in CUSTOM_CURRENT.items():
+            if live and live[k] == amps:
+                continue
+            args.append(f"{CURRENT_FLAGS[k]}={amps * 1000}")
+    # Temperature limit: Custom's own; every other mode gets the firmware's 100 C
+    # back if a Custom limit is still in force.
+    temp = t["temp_limit"] if mode == CUSTOM else TEMP_DEFAULT
+    live_temp = live_temp_limit()
+    if (live_temp is not None and live_temp != temp) or (mode == CUSTOM and not only_changed):
+        args.append(f"--tctl-temp={temp}")
+    elif t["enabled"]:
+        target = tuple(t[k] for k in LIMIT_KEYS)
+    elif custom_limits_sent() and mode not in LIMITS_LOCKED:
+        # Override turned off: put the firmware's own limits for this mode back
+        # instead of leaving our last custom ones in force.
+        target = firmware_limits(mode, source or current_source())
+    if target:
+        live = live_limits() if only_changed else None
+        for i, k in enumerate(LIMIT_KEYS):
+            if live and live[i] == target[i]:
+                continue
+            args.append(f"{RYZENADJ_FLAGS[k]}={target[i] * 1000}")
+    # The undervolt persists until changed, so modes without one send 0 to undo
+    # a previous mode's.
+    uv = undervolt_target(t)
+    if not only_changed or sent_undervolt() != uv:
+        args.append(f"--set-coall={_co_value(uv)}")
+    return args or None
+
+
+def clock_targets(mode, tuning=None):
+    """(min MHz, max MHz, boost) for a mode; disabled limits fall back to the hardware range."""
+    t = (tuning or load_tuning())[mode]
+    lo = t["min_clock"] if t["min_clock_enabled"] else CLOCK_MIN_MHZ
+    hi = t["max_clock"] if t["max_clock_enabled"] else CLOCK_MAX_MHZ
+    return lo, max(lo, hi), t["boost"]
+
+
+def current_min_clock() -> int:
+    return _cpuinfo_mhz("scaling_min_freq", CLOCK_MIN_MHZ)
+
+
+def current_max_clock() -> int:
+    return _cpuinfo_mhz("scaling_max_freq", CLOCK_MAX_MHZ)
+
+
+def current_boost() -> bool:
+    try:
+        return Path("/sys/devices/system/cpu/cpu0/cpufreq/boost").read_text().strip() == "1"
+    except OSError:
+        return True
+
+
+def _run_sudo(cmd):
+    import subprocess
+
+    if DRY_RUN:
+        print("[dry-run] sudo -n " + " ".join(cmd), file=sys.stderr)
+        return
+    try:
+        r = subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        if cmd[0] == "ryzenadj":
+            forget_undervolt()
+        raise KbdLightError(f"{cmd[0]} did not respond within 15 s") from None
+    if r.returncode != 0:
+        raise KbdLightError(f"{cmd[0]} failed: {(r.stderr or r.stdout).strip()}")
+
+
+def apply_tuning(mode=None) -> str:
+    """Apply the current power source's tuning for `mode` (default: the active one).
+    Returns a short summary."""
+    mode = mode or effective_mode()
+    source = current_source()
+    tuning = load_tuning(source)
+    done = []
+    args = tuning_command(mode, tuning, only_changed=True, source=source)
+    if args:
+        _run_sudo(["ryzenadj", *args])
+        done.append(" ".join(args))
+        uv = next((a for a in args if a.startswith("--set-coall=")), None)
+        if uv and not DRY_RUN:
+            t = tuning[mode]
+            CO_RECORD.write_text(str(undervolt_target(t)))
+    t = tuning[mode]
+    if mode == CUSTOM:
+        want = tuple(t[k] for k in LIMIT_KEYS)
+        if live_limits() != want or custom_limits() != want or DRY_RUN:
+            done.append("custom limits " + "/".join(map(str, want)) + " W")
+            set_custom_limits(want)
+    elif not DRY_RUN:
+        if t["enabled"]:
+            LIMITS_RECORD.write_text(",".join(str(t[k]) for k in LIMIT_KEYS))
+        elif custom_limits_sent():
+            LIMITS_RECORD.unlink(missing_ok=True)
+            if mode not in LIMITS_LOCKED:
+                done.append("firmware limits restored")
+    # CPU clock: boost, then max, then min (so min never ends up above max).
+    # Disabled limits go back to the hardware range so a previous mode's limit
+    # doesn't linger. Each is only written when it differs from what's in force.
+    lo, hi, boost = clock_targets(mode, tuning)
+    if current_boost() != boost or DRY_RUN:
+        _run_sudo(["cpupower", "set", "--boost", "1" if boost else "0"])
+        done.append(f"boost {'on' if boost else 'off'}")
+    # With boost off the kernel caps the max at the base clock: compare against that.
+    if abs(current_max_clock() - min(hi, _cpuinfo_mhz("cpuinfo_max_freq", hi))) > 1 or DRY_RUN:
+        if current_min_clock() > hi:
+            _run_sudo(["cpupower", "frequency-set", "-d", f"{lo}MHz"])
+        _run_sudo(["cpupower", "frequency-set", "-u", f"{hi}MHz"])
+        done.append(f"max clock {hi} MHz")
+    if abs(current_min_clock() - lo) > 1 or DRY_RUN:
+        _run_sudo(["cpupower", "frequency-set", "-d", f"{lo}MHz"])
+        done.append(f"min clock {lo} MHz")
+    return f"{mode} on {source}: " + ("; ".join(done) if done else "already in force")
+
+
+def live_limits():
+    """(sustained, slow, fast) watts currently enforced by the SMU, or None."""
+    try:
+        b = Path("/sys/kernel/ryzen_smu_drv/pm_table").read_bytes()
+        f = struct.unpack_from("<6f", b)
+        return round(f[0]), round(f[4]), round(f[2])
+    except (OSError, struct.error):
+        return None
+
+
+# ---------------------------------------------------------------- firmware follows power mode
+# tuned's [acpi] plugin is disabled in the legion-* profiles because on every
+# profile switch it first restored "balanced" and then wrote the new mode; the
+# Fn+Q light sometimes missed the second write. kbdlightd writes the mode here
+# instead: once per handler, and only when it differs.
+
+POWER_MODE_TO_FIRMWARE = {"power-saver": "low-power", "balanced": "balanced", "performance": "performance"}
+
+
+def platform_profile_handlers():
+    """[(name, profile_path)] with the Lenovo handler last, so the light changes once, at the end."""
+    out = []
+    for d in sorted(Path("/sys/class/platform-profile").glob("platform-profile-*")):
+        try:
+            out.append(((d / "name").read_text().strip(), d / "profile"))
+        except OSError:
+            continue
+    out.sort(key=lambda h: h[0] == "lenovo-wmi-gamezone")
+    return out
+
+
+def sync_firmware_to(mode: str):
+    """Make every firmware handler match a power-profiles mode. Returns the writes made."""
+    target = POWER_MODE_TO_FIRMWARE.get(mode)
+    if not target:
+        return []
+    writes = []
+    for name, path in platform_profile_handlers():
+        try:
+            current = path.read_text().strip()
+            choices = (path.parent / "choices").read_text().split()
+        except OSError:
+            continue
+        if current == target or target not in choices:
+            continue
+        if current in SPECIAL_FIRMWARE.values() and target == "performance":
+            continue  # Extreme / Custom sit on top of performance: leave them
+        if DRY_RUN:
+            print(f"[dry-run] {name}: {current} -> {target}", file=sys.stderr)
+        else:
+            try:
+                path.write_text(target)
+            except OSError as e:
+                raise KbdLightError(f"could not set {name} to {target}: {e}") from None
+        writes.append(f"{name} {current}->{target}")
+    return writes
+
+
+def select_mode(mode: str):
+    """User picked a mode (app / CLI). Unlike set_power_mode this also leaves Extreme:
+    Extreme -> Performance doesn't change powerprofilesctl (both are "performance"),
+    so nothing else would touch the firmware."""
+    if mode in SPECIAL_MODES:
+        return set_special(mode)
+    set_power_mode(mode)
+    fw = lenovo_profile()
+    if mode == "performance" and fw in SPECIAL_FIRMWARE.values():
+        if DRY_RUN:
+            print(f"[dry-run] lenovo-wmi-gamezone: {fw} -> performance", file=sys.stderr)
+            return
+        try:
+            lenovo_profile_path().write_text("performance")
+        except OSError as e:
+            raise KbdLightError(f"could not leave {fw}: {e}") from None
