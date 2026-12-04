@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Legion 7a
+Comment=Control app for the Lenovo Legion 7 15ASH11 (Ryzen AI Max): power modes, tuning, keyboard lighting
+Exec=kbdlight-gui
+Icon=legion7a
+Categories=Settings;HardwareSettings;
+StartupWMClass=legion7a

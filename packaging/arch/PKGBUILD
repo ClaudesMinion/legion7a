@@ -1,0 +1,71 @@
+# Maintainer: Dave Holland
+#
+# Legion 7a: control app for the Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max).
+# Build from a published repo:  set _repo below, then `makepkg -si`.
+# Build from a local checkout:  `makepkg -si` with _repo left pointing at it (see below).
+
+pkgname=legion7a-git
+_name=legion7a
+pkgver=r0
+pkgrel=1
+pkgdesc="Power modes, tuning and keyboard lighting for the Lenovo Legion 7 15ASH11 (83V9, Ryzen AI Max) only"
+arch=('any')
+url="https://github.com/CHANGEME/legion7a"
+license=('GPL-3.0-or-later')
+depends=(
+  'python'
+  'pyside6'
+  'python-dbus'
+  'python-gobject'
+  'python-pyudev'
+  'tuned'
+  'tuned-ppd'
+  'cpupower'
+  'ryzenadj'
+)
+optdepends=(
+  'ryzen_smu-dkms-git: read the limits in force (status line, sweep, change-only applies)'
+  'python-pillow: install.sh resizing a local PNG icon'
+)
+makedepends=('git')
+provides=("$_name")
+conflicts=("$_name")
+install=legion7a.install
+# Until the repo is published, this builds from the checkout two folders up.
+_repo="git+file://$(realpath "$startdir/../..")"
+source=("$_name::$_repo")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_name"
+  printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+package() {
+  cd "$_name"
+  local lib="$pkgdir/usr/lib/$_name"
+
+  # App code; /usr/bin links resolve back here, where the scripts find their library.
+  install -Dm755 kbdlight kbdlight-gui kbdlightd -t "$lib/"
+  install -Dm644 kbdlight_core.py co_verify.py tune_sweep.py legion7a.svg -t "$lib/"
+  install -d "$pkgdir/usr/bin"
+  for f in kbdlight kbdlight-gui kbdlightd; do
+    ln -s "/usr/lib/$_name/$f" "$pkgdir/usr/bin/$f"
+  done
+
+  install -Dm644 kbdlightd.service -t "$pkgdir/usr/lib/systemd/user/"
+  install -Dm644 legion7a.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 legion7a.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
+  install -Dm644 70-kbdlight.rules 71-legion7a-extreme.rules 72-legion7a-custom.rules \
+    -t "$pkgdir/usr/lib/udev/rules.d/"
+
+  for p in legion-powersave legion-balanced legion-balanced-battery legion-performance; do
+    install -Dm644 "tuned/$p/tuned.conf" "$pkgdir/usr/lib/tuned/profiles/$p/tuned.conf"
+  done
+  # ppd.conf belongs to tuned-ppd, so it's shipped as an example, not installed over.
+  install -Dm644 tuned/ppd.conf "$pkgdir/usr/share/$_name/ppd.conf"
+  install -Dm644 packaging/sudoers.example "$pkgdir/usr/share/$_name/sudoers.example"
+
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$_name/"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

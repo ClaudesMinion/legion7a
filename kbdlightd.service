@@ -1,0 +1,12 @@
+[Unit]
+Description=Legion 7a: keyboard lighting, power mode sync and per-mode tuning
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/kbdlightd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

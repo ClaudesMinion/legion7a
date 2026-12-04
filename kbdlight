@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""kbdlight command-line tool.
+
+  kbdlight apply [ac|battery]      apply a saved profile (default: current power source)
+  kbdlight set COLOR [BRIGHTNESS]  set lights now, e.g. kbdlight set #ff8800 60
+  kbdlight off                     lights off
+  kbdlight builtin                 hand control back to the keyboard's own effects
+  kbdlight profile NAME [--color HEX] [--brightness N] [--on|--off] [--builtin|--host]
+  kbdlight status                  show device, power source and profiles
+  kbdlight tune                    show per-mode tuning for AC and battery
+  kbdlight tune set MODE [--ac|--battery] [--on|--off] [--sustained W] [--slow W] [--fast W] [--undervolt N | --no-undervolt]
+                    [--min-clock MHZ | --no-min-clock] [--max-clock MHZ | --no-max-clock]
+                    [--boost | --no-boost]
+                    (default: the current power source; battery has power-saver and balanced only)
+  kbdlight tune apply [MODE]       apply tuning now (default: current mode, current power source)
+  kbdlight tune verify [STEPS]     measure that a CO offset really lowers core voltage (default -10)
+  kbdlight power [MODE]            show or set power mode (power-saver|balanced|performance|extreme|custom)
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kbdlight_core as core  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="kbdlight", description="Keyboard light control (HID LampArray)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("apply", help="apply a saved profile")
+    a.add_argument("name", nargs="?", choices=["ac", "battery"])
+
+    s = sub.add_parser("set", help="set colour/brightness now (not saved)")
+    s.add_argument("color")
+    s.add_argument("brightness", nargs="?", type=int, default=100)
+
+    sub.add_parser("off", help="lights off now")
+    sub.add_parser("builtin", help="hand back to keyboard's built-in effects")
+    sub.add_parser("status", help="show status")
+
+    pw = sub.add_parser("power", help="show or set the power mode")
+    pw.add_argument("mode", nargs="?", choices=list(core.POWER_MODES) + list(core.SPECIAL_MODES))
+
+    tu = sub.add_parser("tune", help="per-mode power limits and undervolt")
+    tsub = tu.add_subparsers(dest="tcmd")
+    ts = tsub.add_parser("set")
+    ts.add_argument("mode", choices=list(core.TUNING_MODES))
+    sg = ts.add_mutually_exclusive_group()
+    sg.add_argument("--ac", dest="source", action="store_const", const="ac")
+    sg.add_argument("--battery", dest="source", action="store_const", const="battery")
+    tg = ts.add_mutually_exclusive_group()
+    tg.add_argument("--on", dest="enabled", action="store_const", const=True)
+    tg.add_argument("--off", dest="enabled", action="store_const", const=False)
+    for k in core.LIMIT_KEYS:
+        ts.add_argument(f"--{k}", type=int)
+    ts.add_argument("--temp-limit", type=int, metavar="C", help="Custom only: CPU temperature limit, 60-100 C")
+    uvg = ts.add_mutually_exclusive_group()
+    uvg.add_argument("--undervolt", type=int, help="Curve Optimizer count (-20..0); also switches undervolt on")
+    uvg.add_argument("--no-undervolt", action="store_true")
+    mc = ts.add_mutually_exclusive_group()
+    mc.add_argument("--min-clock", type=int)
+    mc.add_argument("--no-min-clock", action="store_true")
+    xc = ts.add_mutually_exclusive_group()
+    xc.add_argument("--max-clock", type=int)
+    xc.add_argument("--no-max-clock", action="store_true")
+    bo = ts.add_mutually_exclusive_group()
+    bo.add_argument("--boost", dest="boost", action="store_const", const=True)
+    bo.add_argument("--no-boost", dest="boost", action="store_const", const=False)
+    tw = tsub.add_parser("sweep", help="switch through each mode and check what stays in force")
+    tw.add_argument("modes", nargs="*", metavar="MODE", help="power-saver, balanced, performance, extreme (default: all)")
+    tw.add_argument("--load", action="store_true", help="keep all cores busy while measuring")
+    tv = tsub.add_parser("verify")
+    tv.add_argument("steps", nargs="?", type=int, default=-10)
+    ta = tsub.add_parser("apply")
+    ta.add_argument("mode", nargs="?", choices=list(core.TUNING_MODES))
+
+    p = sub.add_parser("profile", help="edit a saved profile")
+    p.add_argument("name", choices=["ac", "battery"])
+    p.add_argument("--color")
+    p.add_argument("--brightness", type=int)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--on", dest="enabled", action="store_const", const=True)
+    g.add_argument("--off", dest="enabled", action="store_const", const=False)
+    h = p.add_mutually_exclusive_group()
+    h.add_argument("--builtin", dest="builtin", action="store_const", const=True)
+    h.add_argument("--host", dest="builtin", action="store_const", const=False)
+
+    args = ap.parse_args()
+    try:
+        if args.cmd == "apply":
+            name = args.name or core.current_profile_name()
+            core.apply_profile(core.load_config()["profiles"][name])
+            print(f"Applied {name} profile")
+        elif args.cmd == "set":
+            core.apply_profile({"color": args.color, "brightness": args.brightness})
+        elif args.cmd == "off":
+            core.apply_profile({"enabled": False})
+        elif args.cmd == "builtin":
+            core.apply_profile({"builtin": True})
+        elif args.cmd == "profile":
+            cfg = core.load_config()
+            prof = cfg["profiles"][args.name]
+            for key in ("color", "brightness", "enabled", "builtin"):
+                val = getattr(args, key)
+                if val is not None:
+                    prof[key] = val
+            cfg["profiles"][args.name] = core.normalize_profile(prof)
+            core.save_config(cfg)
+            print(f"{args.name}: {cfg['profiles'][args.name]}")
+            if core.current_profile_name() == args.name:
+                core.apply_profile(cfg["profiles"][args.name])
+        elif args.cmd == "tune":
+            if args.tcmd == "set":
+                src = args.source or core.current_source()
+                if args.mode not in core.SOURCE_MODES[src]:
+                    raise ValueError(f"{args.mode} isn't available on battery")
+                tuning = core.load_tuning(src)
+                t = tuning[args.mode]
+                if args.enabled is not None:
+                    t["enabled"] = args.enabled
+                if args.temp_limit is not None:
+                    if args.mode != core.CUSTOM:
+                        raise ValueError("--temp-limit is only for custom")
+                    t["temp_limit"] = args.temp_limit
+                if args.undervolt is not None:
+                    t["undervolt_enabled"], t["undervolt"] = True, args.undervolt
+                if args.no_undervolt:
+                    t["undervolt_enabled"] = False
+                # Limits are set in the order given; each one pushes the others so
+                # sustained <= slow <= fast stays valid.
+                given = sorted((k for k in core.LIMIT_KEYS if getattr(args, k) is not None),
+                               key=lambda k: max(i for i, a in enumerate(sys.argv) if a.startswith(f"--{k}")))
+                for k in given:
+                    t[k] = getattr(args, k)
+                    core.enforce_ladder(t, k)
+                if args.min_clock is not None:
+                    t["min_clock_enabled"], t["min_clock"] = True, args.min_clock
+                if args.no_min_clock:
+                    t["min_clock_enabled"] = False
+                if args.max_clock is not None:
+                    t["max_clock_enabled"], t["max_clock"] = True, args.max_clock
+                if args.no_max_clock:
+                    t["max_clock_enabled"] = False
+                if args.boost is not None:
+                    t["boost"] = args.boost
+                core.save_tuning(tuning, src)
+            elif args.tcmd == "sweep":
+                import tune_sweep
+                bad = [m for m in args.modes if m not in core.TUNING_MODES]
+                if bad:
+                    raise ValueError(f"unknown mode: {', '.join(bad)}")
+                return 0 if tune_sweep.run(args.modes or None, args.load) else 2
+            elif args.tcmd == "verify":
+                import co_verify
+                return 0 if co_verify.run(args.steps) else 2
+            elif args.tcmd == "apply":
+                print("Applied " + core.apply_tuning(args.mode))
+                return 0
+            now = core.current_source()
+            for src in core.SOURCES:
+                tuning = core.load_tuning(src)
+                print(f"{core.SOURCE_LABELS[src]}{' (in use)' if src == now else ''}:")
+                for m in core.SOURCE_MODES[src]:
+                    t = tuning[m]
+                    state = "fw " if m in core.LIMITS_LOCKED else ("ON " if t["enabled"] else "off")
+                    clk = (f"min {t['min_clock'] if t['min_clock_enabled'] else 'off'}"
+                           f"  max {t['max_clock'] if t['max_clock_enabled'] else 'off'}"
+                           f"  boost {'on' if t['boost'] else 'off'}")
+                    if m == core.CUSTOM:
+                        clk += f"  temp {t['temp_limit']} C"
+                    print(f"  {core.TUNING_LABELS[m]:12} {state} {t['sustained']}/{t['slow']}/{t['fast']} W"
+                          f"  undervolt {t['undervolt'] if t['undervolt_enabled'] else 'off':>3}  {clk}")
+            live = core.live_limits()
+            if live:
+                print(f"Limits in force now: {live[0]}/{live[1]}/{live[2]} W, clock {core.current_min_clock()}-{core.current_max_clock()} MHz, "
+                      f"boost {'on' if core.current_boost() else 'off'}")
+        elif args.cmd == "power":
+            if args.mode:
+                core.select_mode(args.mode)
+            mode = core.get_power_mode()
+            shown = core.effective_mode()
+            print(f"Power mode: {shown} (powerprofilesctl: {mode}, tuned: {core.tuned_profile_for(mode)}, "
+                  f"Lenovo firmware: {core.lenovo_profile()})")
+        elif args.cmd == "status":
+            ok = "supported" if core.model_supported() else f"NOT SUPPORTED (made for the {core.SUPPORTED_MODEL})"
+            print(f"Laptop: {core.machine_model()}: {ok}")
+            bios = core.bios_version()
+            note = "verified" if bios == core.VERIFIED_BIOS else f"not verified (tested on {core.VERIFIED_BIOS})"
+            print(f"BIOS: {bios}: {note}")
+            found = core.find_device()
+            if found:
+                node, _, vid, pid = found
+                access = "ok" if os.access(node, os.R_OK | os.W_OK) else "NO ACCESS (install udev rule)"
+                print(f"Device: {node} ({vid:04x}:{pid:04x}) access: {access}")
+            else:
+                print("Device: not found")
+            print(f"Power: {'AC' if core.on_ac_power() else 'battery'}")
+            try:
+                print(f"Power mode: {core.get_power_mode()}")
+            except core.KbdLightError as e:
+                print(f"Power mode: {e}")
+            for name, prof in core.load_config()["profiles"].items():
+                print(f"  {name:8} {prof}")
+    except (core.KbdLightError, ValueError, OSError) as e:
+        print(f"kbdlight: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

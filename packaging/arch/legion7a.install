@@ -1,0 +1,35 @@
+_steps() {
+  cat <<'MSG'
+==> Legion 7a is for the Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max) only.
+==> Finish the setup:
+  1. Passwordless ryzenadj / cpupower for the wheel group (read it first):
+       sudo install -m440 /usr/share/legion7a/sudoers.example /etc/sudoers.d/legion7a
+       sudo visudo -c
+  2. Point power-profiles at the legion-* tuned profiles:
+       sudo cp /etc/tuned/ppd.conf /etc/tuned/ppd.conf.orig
+       sudo cp /usr/share/legion7a/ppd.conf /etc/tuned/ppd.conf
+       sudo systemctl restart tuned tuned-ppd
+  3. Start the service (as yourself, not root):
+       systemctl --user enable --now kbdlightd
+MSG
+}
+
+_reload_udev() {
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --subsystem-match=hidraw --subsystem-match=platform-profile \
+    --subsystem-match=firmware-attributes --action=add 2>/dev/null || true
+}
+
+post_install() {
+  _reload_udev
+  _steps
+}
+
+post_upgrade() {
+  _reload_udev
+  echo "==> Restart the service to load the new version: systemctl --user restart kbdlightd"
+}
+
+post_remove() {
+  echo "==> If you installed them, remove /etc/sudoers.d/legion7a and restore /etc/tuned/ppd.conf.orig"
+}
