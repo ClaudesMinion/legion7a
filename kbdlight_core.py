@@ -919,20 +919,37 @@ def current_boost() -> bool:
         return True
 
 
+TOOL_DIRS = ("/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin")
+
+
+def tool_path(name) -> str:
+    """Absolute path of a helper tool. sudo only searches its own secure_path,
+    which on some distros leaves out /usr/local/bin (where a source-built
+    ryzenadj goes), and the sudoers rule names absolute paths anyway."""
+    for d in TOOL_DIRS:
+        p = os.path.join(d, name)
+        if os.access(p, os.X_OK):
+            return p
+    import shutil
+    return shutil.which(name) or name
+
+
 def _run_sudo(cmd):
     import subprocess
 
+    cmd = [tool_path(cmd[0]), *cmd[1:]]
+    name = os.path.basename(cmd[0])
     if DRY_RUN:
         print("[dry-run] sudo -n " + " ".join(cmd), file=sys.stderr)
         return
     try:
         r = subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
-        if cmd[0] == "ryzenadj":
+        if name == "ryzenadj":
             forget_undervolt()
-        raise KbdLightError(f"{cmd[0]} did not respond within 15 s") from None
+        raise KbdLightError(f"{name} did not respond within 15 s") from None
     if r.returncode != 0:
-        raise KbdLightError(f"{cmd[0]} failed: {(r.stderr or r.stdout).strip()}")
+        raise KbdLightError(f"{name} failed: {(r.stderr or r.stdout).strip()}")
 
 
 def apply_tuning(mode=None) -> str:

@@ -1,0 +1,199 @@
+# Installing Legion 7a
+
+Legion 7a is made for one laptop: the **Lenovo Legion 7 15ASH11** (machine type
+83V9, AMD Ryzen AI Max). It needs the same pieces on every distro: a recent
+kernel with Lenovo's WMI drivers, tuned with its power-profiles bridge
+(`tuned-ppd`), `ryzenadj` with the `ryzen_smu` kernel module, `cpupower`, and
+Python 3 with PySide6.
+
+| Distro | Status |
+|---|---|
+| CachyOS | Developed and tested here |
+| Arch Linux, EndeavourOS, other Arch-based | Same package; not tested on plain Arch |
+| Fedora 41 or newer | Untested; every dependency is packaged |
+| openSUSE Tumbleweed | Untested; every dependency is packaged |
+| Ubuntu 26.04 LTS or newer | Untested; needs the universe repository |
+| Debian testing / unstable | Untested; Debian 13 stable has no `tuned-ppd` package |
+
+The desktop is assumed to be **KDE Plasma 6**: the app's mode-change popups use
+Plasma's on-screen display. On other desktops the app and the service still
+run, without those popups (untested).
+
+On distros other than CachyOS, the `legion-*` tuned profiles automatically build
+on tuned's stock profiles (`powersave`, `balanced`, `balanced-battery`,
+`throughput-performance`) instead of CachyOS's.
+
+## 1. Check the kernel
+
+The laptop needs a recent kernel (tested on 7.3). Check that the Lenovo drivers
+the app relies on are there:
+
+```sh
+cat /sys/class/platform-profile/*/name     # should list lenovo-wmi-gamezone
+ls /sys/class/firmware-attributes/         # should list lenovo-wmi-other-0
+grep -l lenovo_wmi_other /sys/class/hwmon/*/name   # fan control (Custom mode)
+```
+
+If the first two are missing, update the kernel first. If only the fan check
+finds nothing, everything except the Fan Control tab works.
+
+## 2. Install the dependencies
+
+### Arch Linux, CachyOS, EndeavourOS
+
+`ryzenadj` and `ryzen_smu-dkms-git` come from the AUR (use your AUR helper):
+
+```sh
+paru -S ryzenadj ryzen_smu-dkms-git
+```
+
+Everything else is pulled in by the package in step 3.
+
+### Fedora 41+
+
+Fedora already uses `tuned-ppd` for power profiles.
+
+```sh
+sudo dnf install git python3-pyside6 python3-dbus python3-gobject python3-pyudev \
+    tuned tuned-ppd kernel-tools cmake gcc gcc-c++ pciutils-devel dkms kernel-devel
+```
+
+### openSUSE Tumbleweed
+
+`tuned-ppd` replaces `power-profiles-daemon`; let zypper remove it if asked.
+
+```sh
+sudo zypper install git python3-PySide6 python3-dbus-python python3-gobject python3-pyudev \
+    tuned tuned-ppd cpupower cmake gcc gcc-c++ pciutils-devel dkms kernel-default-devel
+```
+
+### Ubuntu 26.04+
+
+`tuned-ppd` replaces `power-profiles-daemon`; apt removes it.
+
+```sh
+sudo add-apt-repository universe
+sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-dbus python3-gi \
+    python3-pyudev tuned tuned-ppd linux-tools-common linux-tools-$(uname -r) \
+    cmake build-essential libpci-dev dkms linux-headers-$(uname -r)
+```
+
+### Debian testing / unstable
+
+```sh
+sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-dbus python3-gi \
+    python3-pyudev tuned tuned-ppd linux-cpupower \
+    cmake build-essential libpci-dev dkms linux-headers-$(uname -r)
+```
+
+### Then, on every distro: turn on tuned
+
+```sh
+sudo systemctl enable --now tuned tuned-ppd
+```
+
+## 3. ryzenadj and ryzen_smu (not Arch)
+
+Arch-based systems got these from the AUR in step 2. Elsewhere, build them from
+source. `ryzenadj` sets the power, current and temperature limits and the
+undervolt. `ryzen_smu` is the kernel module it talks to the chip through; the
+app also reads the chip's live limits from it.
+
+**ryzenadj** ([FlyGoat/RyzenAdj](https://github.com/FlyGoat/RyzenAdj); version
+0.19.0 or newer for this chip):
+
+```sh
+git clone https://github.com/FlyGoat/RyzenAdj.git
+cd RyzenAdj && mkdir build && cd build
+cmake -DCMAKE_BUILD_TYPE=Release .. && make
+sudo install -m755 ryzenadj /usr/local/bin/ryzenadj
+cd ../..
+```
+
+**ryzen_smu** ([amkillam/ryzen_smu](https://github.com/amkillam/ryzen_smu)),
+built with DKMS so it is rebuilt for new kernels:
+
+```sh
+git clone https://github.com/amkillam/ryzen_smu.git
+cd ryzen_smu && sudo make dkms-install && cd ..
+sudo modprobe ryzen_smu
+ls /sys/kernel/ryzen_smu_drv/pm_table   # should exist
+```
+
+If it isn't loaded after a reboot, load it at boot:
+
+```sh
+echo ryzen_smu | sudo tee /etc/modules-load.d/ryzen_smu.conf
+```
+
+With **Secure Boot** on, the module only loads once your DKMS signing key is
+enrolled. Follow your distro's DKMS and Secure Boot instructions (usually
+`sudo mokutil --import` on the key DKMS created, then a reboot).
+
+## 4. Install Legion 7a
+
+### Arch-based: the package
+
+```sh
+git clone https://github.com/ClaudesMinion/legion7a.git
+cd legion7a/packaging/arch
+makepkg -si
+```
+
+Then follow the steps the package prints: the sudoers rule, tuned's `ppd.conf`,
+and starting the user service.
+
+### Every other distro: from the checkout
+
+```sh
+git clone https://github.com/ClaudesMinion/legion7a.git
+cd legion7a
+./install.sh                          # app, CLI, user service, launcher (as yourself)
+sudo ./system-install.sh --sudoers    # udev rules, tuned profiles, sudoers rule
+systemctl --user restart kbdlightd
+```
+
+What `system-install.sh` does as root:
+- Installs the udev rules into `/etc/udev/rules.d`. They give your admin group
+  (`wheel`, or `sudo` on Debian and Ubuntu) access to the firmware power modes,
+  Custom mode's power limits and the fan speed.
+- Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
+- Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
+  `ppd.conf.orig`.
+- With `--sudoers`, writes `/etc/sudoers.d/legion7a`. It lets the admin group
+  run `ryzenadj` and `cpupower` without a password, and nothing else. Leave
+  `--sudoers` out if you'd rather write that rule yourself; see
+  `packaging/sudoers.example`.
+
+Your user must be in that admin group. Log out and back in after adding it.
+
+## 5. Check it
+
+```sh
+kbdlight status   # laptop model, BIOS, keyboard access, power mode
+kbdlight tune     # per-mode tuning
+kbdlight fan      # Custom mode fan curve and the fans now
+```
+
+Then open **Legion 7a** from the application menu.
+
+## Updating
+
+- **Arch package:** run `makepkg -si` again in `packaging/arch`.
+- **From a checkout:** run these in the checkout:
+  ```sh
+  git pull
+  sudo ./system-install.sh
+  systemctl --user restart kbdlightd
+  ```
+
+## Uninstalling (from a checkout)
+
+```sh
+systemctl --user disable --now kbdlightd
+rm ~/.local/bin/kbdlight ~/.local/bin/kbdlight-gui ~/.local/bin/kbdlightd
+rm ~/.config/systemd/user/kbdlightd.service ~/.local/share/applications/legion7a.desktop
+sudo rm /etc/udev/rules.d/7[012]-*legion7a*.rules /etc/udev/rules.d/70-kbdlight.rules
+sudo rm -r /etc/tuned/profiles/legion-* /etc/sudoers.d/legion7a
+sudo mv /etc/tuned/ppd.conf.orig /etc/tuned/ppd.conf && sudo systemctl restart tuned tuned-ppd
+```
