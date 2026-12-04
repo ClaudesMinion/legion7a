@@ -1,8 +1,8 @@
 # Maintainer: Dave Holland
 #
 # Legion 7a: control app for the Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max).
-# Build from a published repo:  set _repo below, then `makepkg -si`.
-# Build from a local checkout:  `makepkg -si` with _repo left pointing at it (see below).
+# Builds from GitHub: `makepkg -si`. To build your local checkout instead, set
+# _repo="git+file://$(realpath "$startdir/../..")" before running makepkg.
 
 pkgname=legion7a-git
 _name=legion7a
@@ -10,7 +10,7 @@ pkgver=r0
 pkgrel=1
 pkgdesc="Power modes, tuning and keyboard lighting for the Lenovo Legion 7 15ASH11 (83V9, Ryzen AI Max) only"
 arch=('any')
-url="https://github.com/CHANGEME/legion7a"
+url="https://github.com/ClaudesMinion/legion7a"
 license=('GPL-3.0-or-later')
 depends=(
   'python'
@@ -31,8 +31,7 @@ makedepends=('git')
 provides=("$_name")
 conflicts=("$_name")
 install=legion7a.install
-# Until the repo is published, this builds from the checkout two folders up.
-_repo="git+file://$(realpath "$startdir/../..")"
+_repo="git+$url.git"
 source=("$_name::$_repo")
 sha256sums=('SKIP')
 
