@@ -80,7 +80,9 @@ and Balanced only)
   change begins and is not restarted by later readings, so a steady climb in
   temperature can't leave the fans lagging behind.
 - The service reads the temperature every 2 s, but only while Custom mode is
-  active and the curve is on. Leaving Custom, suspend, stopping the service or
+  active and the curve is on. The curve uses the median of the last 3
+  readings, so the split-second spikes the CPU sensor shows whenever a program
+  starts don't bump the fans. Leaving Custom, suspend, stopping the service or
   any error hands the fan straight back to the firmware.
 - One fan speed setting drives both fans and overrides the firmware's fan
   control while the curve runs. All other modes keep the firmware's fan

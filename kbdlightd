@@ -63,6 +63,7 @@ class FanCurve:
         self.target = None
         self.deadline = None    # when the change in progress must be finished
         self.direction = 0      # +1 speeding up, -1 slowing down
+        self.history = []       # last few temperature readings, for smoothing
 
     def active(self):
         return self.poll_id is not None
@@ -93,6 +94,7 @@ class FanCurve:
             log("fan curve: fan1_target not writable (install 72-legion7a-custom.rules)")
             return
         log("fan curve on (Custom mode)")
+        self.history = []
         self.poll_id = self.GLib.timeout_add(core.FAN_POLL_MS, self._tick)
         self._tick()
 
@@ -121,9 +123,14 @@ class FanCurve:
                 self.poll_id = None  # returning False drops this timer
                 self.stop("turned off")
                 return False
-            temp = core.cpu_temp()
-            if temp is None:
+            raw = core.cpu_temp()
+            if raw is None:
                 raise core.KbdLightError("no CPU temperature")
+            # Tctl jumps for a split second whenever a program starts. The median
+            # of the last 3 readings ignores a single spike but still follows a
+            # real rise one reading later.
+            self.history = (self.history + [raw])[-core.FAN_SMOOTH_READINGS:]
+            temp = sorted(self.history)[len(self.history) // 2]
             lo, hi, step = core.fan_range()
             target = max(lo, min(hi, round(core.fan_curve_rpm(cfg["points"], temp) / step) * step))
             if target != self.target:
