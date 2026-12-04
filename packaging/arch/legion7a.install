@@ -20,14 +20,28 @@ _reload_udev() {
     --subsystem-match=firmware-attributes --subsystem-match=hwmon --action=add 2>/dev/null || true
 }
 
+_fit_tuned() {
+  sh /usr/share/legion7a/fit-base.sh || true
+}
+
 post_install() {
   _reload_udev
+  _fit_tuned
   _steps
 }
 
 post_upgrade() {
   _reload_udev
+  _fit_tuned
   echo "==> Restart the service to load the new version: systemctl --user restart kbdlightd"
+}
+
+pre_remove() {
+  # Copies fit-base.sh wrote to /etc (plain Arch only); hand-made files are kept.
+  for f in /etc/tuned/profiles/legion-*/tuned.conf; do
+    [ -f "$f" ] && grep -q '^# legion7a: base profile fitted' "$f" && rm -f "$f" && rmdir "${f%/*}" 2>/dev/null
+  done
+  return 0
 }
 
 post_remove() {

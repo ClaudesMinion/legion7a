@@ -32,7 +32,7 @@ def _avg_table(reads=10, gap=0.2):
 
 
 def _sudo(*args):
-    r = subprocess.run(["sudo", "-n", *args], capture_output=True, text=True)
+    r = subprocess.run(["sudo", "-n", core.tool_path(args[0]), *args[1:]], capture_output=True, text=True)
     if r.returncode != 0:
         raise core.KbdLightError(f"{args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r.stdout

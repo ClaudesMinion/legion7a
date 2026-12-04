@@ -95,31 +95,31 @@ and Balanced only)
 ## Requirements
 
 - Lenovo Legion 7 15ASH11 (83V9), AMD Ryzen AI Max
-- Arch Linux or a derivative (developed on CachyOS), KDE Plasma 6 on Wayland
+- A recent kernel with the `lenovo-wmi-gamezone` and `lenovo-wmi-other` drivers
+  (tested on 7.3; fan control needs `lenovo-wmi-other`'s fan support)
+- KDE Plasma 6 (for the mode-change popups)
 - Python 3, PySide6, dbus-python, PyGObject, pyudev
 - `tuned` and `tuned-ppd` (power-profiles API)
-- `ryzenadj` and the `ryzen_smu` kernel module (AUR: `ryzenadj`, `ryzen_smu-dkms-git`)
+- `ryzenadj` and the `ryzen_smu` kernel module
 - `cpupower`
-- A kernel with the `lenovo-wmi-gamezone` and `lenovo-wmi-other` drivers
 
 ## Install
 
-### Arch package
+See **[INSTALL.md](INSTALL.md)** for step-by-step instructions for Arch /
+CachyOS, Fedora, openSUSE Tumbleweed, Ubuntu and Debian.
+
+In short, on Arch-based systems:
 
 ```sh
 cd packaging/arch
 makepkg -si
 ```
 
-Then follow the steps the package prints (sudoers rule, tuned's `ppd.conf`, and
-enabling the user service).
-
-### From a checkout (no package)
+On other distros, from the checkout, after installing the dependencies:
 
 ```sh
-./install.sh                 # app, CLI, user service, launcher (as yourself)
-sudo ./system-install.sh     # udev rules + tuned profiles (as root)
-sudo install -m440 packaging/sudoers.example /etc/sudoers.d/legion7a
+./install.sh                          # app, CLI, user service, launcher (as yourself)
+sudo ./system-install.sh --sudoers    # udev rules, tuned profiles, sudoers rule
 systemctl --user restart kbdlightd
 ```
 
@@ -135,7 +135,7 @@ systemctl --user restart kbdlightd
 | `70-kbdlight.rules` | Keyboard access for the logged-in user |
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
 | `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits and fan speed |
-| `tuned/` | `legion-*` tuned profiles and `ppd.conf` mapping |
+| `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
 | `packaging/` | Arch PKGBUILD and the sudoers example |
 
 ## Licence

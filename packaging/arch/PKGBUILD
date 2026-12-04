@@ -64,7 +64,9 @@ package() {
   # ppd.conf belongs to tuned-ppd, so it's shipped as an example, not installed over.
   install -Dm644 tuned/ppd.conf "$pkgdir/usr/share/$_name/ppd.conf"
   install -Dm644 packaging/sudoers.example "$pkgdir/usr/share/$_name/sudoers.example"
+  # Plain Arch has no CachyOS tuned profiles: this points ours at stock ones.
+  install -Dm755 tuned/fit-base.sh "$pkgdir/usr/share/$_name/fit-base.sh"
 
-  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$_name/"
+  install -Dm644 README.md INSTALL.md -t "$pkgdir/usr/share/doc/$_name/"
   install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
