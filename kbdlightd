@@ -17,6 +17,12 @@ Power mode changes from anywhere (KDE, plug/unplug, the app) are written to the
 firmware here, once, so the Fn+Q light follows; tuned's own firmware writes are
 disabled in the legion-* profiles.
 
+In Custom mode only, it runs the user's fan curve: every 2 s it reads the CPU
+temperature and sets the fans to the curve's speed (ramping there if asked). That
+is the one timer it keeps; it runs only while Custom mode is active, and the
+fan goes back to firmware control whenever it stops (leaving Custom, suspend,
+service stop, errors).
+
 It also makes Fn+Q switch the system power mode: Fn+Q changes the Lenovo firmware
 profile, the kernel notifies the sysfs file, and we set the matching
 power-profiles mode (which tuned then applies).
@@ -42,6 +48,150 @@ def apply(reason):
     except (core.KbdLightError, OSError) as e:
         log(f"could not apply profile ({reason}): {e}")
     return False  # also used as a one-shot GLib timeout callback
+
+
+class FanCurve:
+    """Drives the fans from the Custom mode curve (one target sets both fans)."""
+
+    def __init__(self, GLib):
+        self.GLib = GLib
+        self.poll_id = None
+        self.ramp_id = None
+        self.sent = None        # last RPM we wrote (None: firmware in control)
+        self.cfg = None
+        self.cfg_mtime = None
+        self.target = None
+        self.deadline = None    # when the change in progress must be finished
+        self.direction = 0      # +1 speeding up, -1 slowing down
+
+    def active(self):
+        return self.poll_id is not None
+
+    def _load(self):
+        try:
+            mtime = core.CONFIG_FILE.stat().st_mtime
+        except OSError:
+            mtime = None
+        if self.cfg is None or mtime != self.cfg_mtime:
+            self.cfg, self.cfg_mtime = core.load_fan(core.CUSTOM), mtime
+        return self.cfg
+
+    def update(self, mode):
+        """Called after every settled mode change / tuning apply."""
+        if mode == core.CUSTOM and self._load()["enabled"]:
+            self.start()
+        else:
+            self.stop()
+
+    def start(self):
+        if self.active():
+            return
+        if not core.fan_supported():
+            log("fan curve: no Lenovo fan control found")
+            return
+        if not core.fan_writable():
+            log("fan curve: fan1_target not writable (install 72-legion7a-custom.rules)")
+            return
+        log("fan curve on (Custom mode)")
+        self.poll_id = self.GLib.timeout_add(core.FAN_POLL_MS, self._tick)
+        self._tick()
+
+    def stop(self, reason=""):
+        was = self.active() or self.sent is not None
+        for attr in ("poll_id", "ramp_id"):
+            if getattr(self, attr) is not None:
+                self.GLib.source_remove(getattr(self, attr))
+                setattr(self, attr, None)
+        if self.sent is not None:
+            try:
+                core.set_fan_target(0)
+            except core.KbdLightError as e:
+                log(f"fan curve: could not hand the fan back to the firmware: {e}")
+        self.sent = self.target = self.deadline = None
+        if was:
+            log(f"fan curve off{f' ({reason})' if reason else ''}: firmware controls the fan")
+
+    def _write(self, rpm):
+        self.sent = core.set_fan_target(rpm)
+
+    def _tick(self):
+        try:
+            cfg = self._load()
+            if not cfg["enabled"]:
+                self.poll_id = None  # returning False drops this timer
+                self.stop("turned off")
+                return False
+            temp = core.cpu_temp()
+            if temp is None:
+                raise core.KbdLightError("no CPU temperature")
+            lo, hi, step = core.fan_range()
+            target = max(lo, min(hi, round(core.fan_curve_rpm(cfg["points"], temp) / step) * step))
+            if target != self.target:
+                self.target = target
+                current = self.sent if self.sent is not None else (core.fan_speed() or target)
+                # Speeding up follows the ramp setting; slowing down always takes
+                # 8 s, so the fans keep pushing heat out while the APU cools.
+                seconds = (core.fan_ramp_seconds(cfg["ramp"]) if target >= current
+                           else core.FAN_RAMP_DOWN_S)
+                self._ramp_to(target, seconds)
+        except core.KbdLightError as e:
+            log(f"fan curve failed: {e}")
+            self.poll_id = None
+            self.stop("error")
+            return False
+        return True
+
+    def _ramp_to(self, target, seconds):
+        """Move the fans to `target` within `seconds` of when this change began.
+
+        The clock starts at the reading that first moved the target away from
+        the fan's speed, and is NOT restarted by later readings: if the
+        temperature keeps rising, the next targets are reached in whatever time
+        is left, and once the window is used up the speed is set at once (so a
+        steady climb can't keep the fan lagging behind). The same holds when
+        slowing down (always 8 s). A reversal of direction starts a new clock."""
+        import time
+        if self.ramp_id is not None:
+            self.GLib.source_remove(self.ramp_id)
+            self.ramp_id = None
+        start = self.sent if self.sent is not None else (core.fan_speed() or target)
+        if start == target:
+            self.deadline = None
+            if self.sent != target:
+                self._write(target)
+            return
+        now = time.monotonic()
+        direction = 1 if target > start else -1
+        if self.deadline is None or direction != self.direction:
+            self.deadline = now + seconds  # a new change (or a reversal): its clock starts now
+            self.direction = direction
+        steps = int((self.deadline - now) * 1000 // core.FAN_RAMP_STEP_MS)
+        if steps < 2:
+            self._write(target)  # instant setting, or the window is used up
+            self.deadline = None
+            return
+        # Equal steps from the current speed to the target over the time left.
+        _lo, _hi, unit = core.fan_range()
+        plan = [round((start + (target - start) * i / steps) / unit) * unit for i in range(1, steps + 1)]
+
+        def step():
+            try:
+                rpm = plan.pop(0)
+                if rpm != self.sent:
+                    self._write(rpm)
+            except core.KbdLightError as e:
+                log(f"fan curve failed: {e}")
+                self.ramp_id = None
+                self.stop("error")
+                return False
+            if plan:
+                return True
+            self.ramp_id = None
+            self.deadline = None  # target met
+            return False
+
+        self.ramp_id = self.GLib.timeout_add(core.FAN_RAMP_STEP_MS, step)
+        step()
 
 
 def watch_fn_q(GLib, cached_mode, on_extreme=lambda entered, left=None: None, on_settled=lambda: None):
@@ -251,7 +401,9 @@ def main():
     )
 
     def on_sleep(starting):
-        if not starting:
+        if starting:
+            fan.stop("suspend")  # the service's tune() restarts it after resume
+        else:
             schedule("resume", 2000)
             # The undervolt may or may not survive suspend: resend it to be sure.
             GLib.timeout_add(2000, lambda: (sync_ec(), core.forget_undervolt(), tune(force=True), False)[3])
@@ -290,10 +442,39 @@ def main():
                 osd.powerProfileChanged("performance")  # left Extreme/Custom, stayed on Performance
         except dbus.DBusException as e:
             log(f"could not show popup: {e}")
+        if left == core.CUSTOM:
+            fan.stop("left Custom mode")
         if left:
             log(f"{core.TUNING_LABELS[left]} off")
         if entered:
             log(f"{core.TUNING_LABELS[entered]} on")
+
+    fan = FanCurve(GLib)
+
+    def quit_signal():
+        fan.stop("service stopping")
+        loop.quit()
+        return False
+
+    import signal
+    try:
+        from gi.repository import GLibUnix
+        signal_add = GLibUnix.signal_add
+    except ImportError:  # older PyGObject
+        signal_add = GLib.unix_signal_add
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal_add(GLib.PRIORITY_HIGH, sig, quit_signal)
+
+    def fan_reload():
+        # The app saved a new fan curve (SIGUSR1): pick it up now.
+        fan.cfg = None
+        try:
+            fan.update(core.effective_mode())
+        except (core.KbdLightError, OSError) as e:
+            log(f"fan curve: {e}")
+        return True
+
+    signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, fan_reload)
 
     tuned_for = {"mode": None, "timer": None, "force": False}
     TUNE_DELAY_MS = 3000  # let the firmware / graphics driver finish the mode switch first
@@ -324,9 +505,15 @@ def main():
                 log(f"tuning: {core.apply_tuning(key[1])}")
         except (core.KbdLightError, OSError) as e:
             log(f"tuning failed: {e}")
+        try:
+            fan.update(core.effective_mode())
+        except (core.KbdLightError, OSError) as e:
+            log(f"fan curve: {e}")
+            fan.stop("error")
         return False
 
     tune_ref["fn"] = tune
+    loop = GLib.MainLoop()
     sync_ec = watch_fn_q(GLib, lambda: last_mode["value"], osd_extreme, tune)
     sync_ec_ref["fn"] = sync_ec
     sync_ec()  # start-up: make powerprofilesctl match the EC's current mode
@@ -335,7 +522,8 @@ def main():
 
     apply("start")
     log("kbdlightd running")
-    GLib.MainLoop().run()
+    loop.run()
+    fan.stop("service stopping")
     return 0
 
 

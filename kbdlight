@@ -14,6 +14,9 @@
                     (default: the current power source; battery has power-saver and balanced only)
   kbdlight tune apply [MODE]       apply tuning now (default: current mode, current power source)
   kbdlight tune verify [STEPS]     measure that a CO offset really lowers core voltage (default -10)
+  kbdlight fan                     show the Custom mode fan curve and the fan now
+  kbdlight fan set [--on|--off] [--ramp 1-100] [--point N TEMP RPM]...
+                                   edit the Custom mode fan curve (points 1-4)
   kbdlight power [MODE]            show or set power mode (power-saver|balanced|performance|extreme|custom)
 """
 import argparse
@@ -74,6 +77,15 @@ def main():
     tv.add_argument("steps", nargs="?", type=int, default=-10)
     ta = tsub.add_parser("apply")
     ta.add_argument("mode", nargs="?", choices=list(core.TUNING_MODES))
+
+    fa = sub.add_parser("fan", help="Custom mode fan curve")
+    fsub = fa.add_subparsers(dest="fan_cmd")
+    fs = fsub.add_parser("set")
+    fg = fs.add_mutually_exclusive_group()
+    fg.add_argument("--on", dest="enabled", action="store_const", const=True)
+    fg.add_argument("--off", dest="enabled", action="store_const", const=False)
+    fs.add_argument("--ramp", type=int, help="1 = instant ... 100 = over 8 s")
+    fs.add_argument("--point", nargs=3, type=int, action="append", metavar=("N", "TEMP", "RPM"))
 
     p = sub.add_parser("profile", help="edit a saved profile")
     p.add_argument("name", choices=["ac", "battery"])
@@ -175,6 +187,35 @@ def main():
             if live:
                 print(f"Limits in force now: {live[0]}/{live[1]}/{live[2]} W, clock {core.current_min_clock()}-{core.current_max_clock()} MHz, "
                       f"boost {'on' if core.current_boost() else 'off'}")
+        elif args.cmd == "fan":
+            if not core.fan_supported():
+                raise core.KbdLightError("no Lenovo fan control found")
+            f = core.load_fan()
+            if args.fan_cmd == "set":
+                if args.enabled is not None:
+                    f["enabled"] = args.enabled
+                if args.ramp is not None:
+                    f["ramp"] = args.ramp
+                for n, temp, rpm in args.point or []:
+                    if not 1 <= n <= core.FAN_POINTS:
+                        raise ValueError(f"point must be 1-{core.FAN_POINTS}")
+                    f["points"][n - 1] = [temp, rpm]
+                    f["points"] = core.fan_curve_ladder(f["points"], n - 1, 0)
+                    f["points"] = core.fan_curve_ladder(f["points"], n - 1, 1)
+                core.save_fan(f)
+                core.notify_service_fan()
+                f = core.load_fan()
+            s = core.fan_ramp_seconds(f["ramp"])
+            print(f"Custom mode fan curve: {'on' if f['enabled'] else 'off'}, ramp {f['ramp']} "
+                  f"({'instant' if s < 0.5 else f'{s:.1f} s'})")
+            for i, (temp, rpm) in enumerate(f["points"], 1):
+                print(f"  point {i}: {temp:3} °C -> {rpm} RPM")
+            target = core.fan_target()
+            print(f"Now: CPU {core.cpu_temp():.0f} °C, fans {core.fan_speed()} RPM "
+                  f"({f'curve, target {target} RPM' if target else 'firmware control'}); "
+                  f"one target drives both fans")
+            if not core.fan_writable():
+                print("Note: fan1_target isn't writable yet; install 72-legion7a-custom.rules")
         elif args.cmd == "power":
             if args.mode:
                 core.select_mode(args.mode)

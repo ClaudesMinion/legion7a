@@ -17,7 +17,7 @@ MSG
 _reload_udev() {
   udevadm control --reload 2>/dev/null || true
   udevadm trigger --subsystem-match=hidraw --subsystem-match=platform-profile \
-    --subsystem-match=firmware-attributes --action=add 2>/dev/null || true
+    --subsystem-match=firmware-attributes --subsystem-match=hwmon --action=add 2>/dev/null || true
 }
 
 post_install() {

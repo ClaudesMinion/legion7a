@@ -7,10 +7,10 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kbdlight_core as core  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
-    QEvent, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
+    QEvent, QPointF, QRectF, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
 )
 from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
-from PySide6.QtGui import QColor, QIcon, QRegularExpressionValidator  # noqa: E402
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QRegularExpressionValidator  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QColorDialog, QFormLayout, QFrame, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout,
@@ -627,6 +627,282 @@ class TuningPage(QWidget):
         self._show_status(f"Error: {err or 'could not set ' + label}" if code != 0 else
                           f"Saved. Switched to {label}; its tuning is applied once the mode settles.")
 
+class FanCurveGraph(QWidget):
+    """The curve as a line (flat before the first and after the last point).
+    Points can be dragged; the live temperature / fan speed is shown as a dot."""
+
+    RADIUS = 6
+
+    def __init__(self, on_drag):
+        super().__init__()
+        self.setMinimumHeight(220)
+        self.points = []
+        self.live = None  # (temp, rpm)
+        self._on_drag = on_drag
+        self._drag = None
+        self.t_lo, self.t_hi = core.FAN_TEMP_RANGE
+        self.r_lo, self.r_hi, self.r_step = core.fan_range()
+
+    def _plot(self):
+        m = 44
+        return QRectF(m, 10, self.width() - m - 12, self.height() - 10 - 28)
+
+    def _to_px(self, t, r):
+        a = self._plot()
+        x = a.left() + (t - self.t_lo) / (self.t_hi - self.t_lo) * a.width()
+        y = a.bottom() - (r - self.r_lo) / (self.r_hi - self.r_lo) * a.height()
+        return QPointF(x, y)
+
+    def _from_px(self, pos):
+        a = self._plot()
+        t = self.t_lo + (pos.x() - a.left()) / a.width() * (self.t_hi - self.t_lo)
+        r = self.r_lo + (a.bottom() - pos.y()) / a.height() * (self.r_hi - self.r_lo)
+        return round(t), round(r / self.r_step) * self.r_step
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        pal = self.palette()
+        a = self._plot()
+        grid = QColor(pal.text().color())
+        grid.setAlpha(40)
+        p.setPen(QPen(grid, 1))
+        for t in range(self.t_lo, self.t_hi + 1, 10):
+            x = self._to_px(t, self.r_lo).x()
+            p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
+        for r in range(self.r_lo, self.r_hi + 1, 1000):
+            y = self._to_px(self.t_lo, r).y()
+            p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y))
+        p.setPen(pal.text().color())
+        for t in range(self.t_lo, self.t_hi + 1, 10):
+            x = self._to_px(t, self.r_lo).x()
+            p.drawText(QRectF(x - 20, a.bottom() + 4, 40, 16), Qt.AlignCenter, f"{t}°")
+        for r in range(self.r_lo, self.r_hi + 1, 1000):
+            y = self._to_px(self.t_lo, r).y()
+            p.drawText(QRectF(0, y - 8, a.left() - 4, 16), Qt.AlignRight | Qt.AlignVCenter, f"{r // 100 / 10:g}k")
+        if not self.points:
+            return
+        accent = pal.highlight().color()
+        p.setPen(QPen(accent, 2))
+        line = [self._to_px(self.t_lo, self.points[0][1])]
+        line += [self._to_px(t, r) for t, r in self.points]
+        line.append(self._to_px(self.t_hi, self.points[-1][1]))
+        for a_, b_ in zip(line, line[1:]):
+            p.drawLine(a_, b_)
+        p.setBrush(accent)
+        for t, r in self.points:
+            p.drawEllipse(self._to_px(t, r), self.RADIUS, self.RADIUS)
+        if self.live and self.live[0] is not None:
+            t, r = self.live
+            t = max(self.t_lo, min(self.t_hi, t))
+            pt = self._to_px(t, max(self.r_lo, min(self.r_hi, r or self.r_lo)))
+            p.setPen(QPen(QColor("#e0a000"), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(pt, self.RADIUS + 2, self.RADIUS + 2)
+
+    def mousePressEvent(self, ev):
+        pos = ev.position()
+        best = None
+        for i, (t, r) in enumerate(self.points):
+            d = (self._to_px(t, r) - pos).manhattanLength()
+            if d < 3 * self.RADIUS and (best is None or d < best[1]):
+                best = (i, d)
+        self._drag = best[0] if best else None
+
+    def mouseMoveEvent(self, ev):
+        if self._drag is not None:
+            t, r = self._from_px(ev.position())
+            self._on_drag(self._drag, t, r)
+
+    def mouseReleaseEvent(self, _ev):
+        self._drag = None
+
+
+class FanCurveEditor(QWidget):
+    def __init__(self, mode, fan, on_change):
+        super().__init__()
+        self.mode = mode
+        self._on_change = on_change
+        self._loading = False
+        lo_r, hi_r, step = core.fan_range()
+        lo_t, hi_t = core.FAN_TEMP_RANGE
+
+        note = QLabel(f"This only edits the fan in <b>{core.TUNING_LABELS[mode]}</b> mode. The other "
+                      "modes keep the firmware's own fan behaviour. The curve drives both fans.")
+        note.setWordWrap(True)
+        self.enabled = QCheckBox(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
+        self.enabled.toggled.connect(self._changed)
+
+        self.graph = FanCurveGraph(self._dragged)
+        curve = QGroupBox("Fan curve (CPU temperature → fan speed)")
+        form = QFormLayout(curve)
+        form.addRow(self.graph)
+        self.temps, self.rpms = [], []
+        for i in range(core.FAN_POINTS):
+            temp = QSpinBox()
+            temp.setRange(lo_t, hi_t)
+            temp.setSuffix(" °C")
+            temp.setKeyboardTracking(False)
+            temp.setCorrectionMode(QAbstractSpinBox.CorrectToNearestValue)
+            temp.valueChanged.connect(lambda _v, i=i: self._point_changed(i, 0))
+            rpm = _SliderSpin(lo_r, hi_r, " RPM", lambda i=i: self._point_changed(i, 1))
+            rpm.spin.setSingleStep(step)
+            rpm.slider.setSingleStep(step)
+            rpm.slider.setPageStep(step * 5)
+            rpm.spin.setMinimumWidth(100)
+            row = QHBoxLayout()
+            row.addWidget(temp)
+            row.addWidget(rpm, 1)
+            form.addRow(f"Point {i + 1}", row)
+            self.temps.append(temp)
+            self.rpms.append(rpm)
+
+        ramp_box = QGroupBox("Ramp speed")
+        rform = QFormLayout(ramp_box)
+        self.ramp = _SliderSpin(1, 100, "", self._changed)
+        self.ramp_label = QLabel()
+        self.ramp_label.setWordWrap(True)
+        rform.addRow(self.ramp)
+        rform.addRow(self.ramp_label)
+
+        reset = QPushButton("Reset to default")
+        reset.clicked.connect(lambda: (self.set_fan(core.normalize_fan(None)), self._changed()))
+        rrow = QHBoxLayout()
+        rrow.addStretch()
+        rrow.addWidget(reset)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(note)
+        layout.addWidget(self.enabled)
+        layout.addWidget(curve)
+        layout.addWidget(ramp_box)
+        layout.addLayout(rrow)
+        layout.addStretch()
+        self.set_fan(fan)
+
+    def set_fan(self, f):
+        self._loading = True
+        self.enabled.setChecked(f["enabled"])
+        for i, (t, r) in enumerate(f["points"]):
+            self.temps[i].setValue(t)
+            self.rpms[i].setValue(r)
+        self.ramp.setValue(f["ramp"])
+        self._loading = False
+        self._refresh()
+
+    def _points(self):
+        return [[self.temps[i].value(), self.rpms[i].value()] for i in range(core.FAN_POINTS)]
+
+    def fan(self):
+        return {"enabled": self.enabled.isChecked(), "ramp": self.ramp.value(), "points": self._points()}
+
+    def _set_points(self, pts):
+        self._loading = True
+        for i, (t, r) in enumerate(pts):
+            self.temps[i].setValue(t)
+            self.rpms[i].setValue(r)
+        self._loading = False
+
+    def _point_changed(self, index, key):
+        if self._loading:
+            return
+        # Keep temperatures rising and speeds never falling, pushing the neighbours.
+        pts = core.fan_curve_ladder(self._points(), index, key)
+        self._set_points(core.normalize_fan({"points": pts})["points"])
+        self._changed()
+
+    def _dragged(self, index, t, r):
+        pts = self._points()
+        pts[index] = [t, r]
+        pts = core.fan_curve_ladder(pts, index, 0)
+        pts = core.fan_curve_ladder(pts, index, 1)
+        self._set_points(core.normalize_fan({"points": pts})["points"])
+        self._changed()
+
+    def _refresh(self):
+        on = self.enabled.isChecked()
+        for w in (*self.temps, *self.rpms, self.ramp, self.graph):
+            w.setEnabled(on)
+        self.graph.points = self._points()
+        self.graph.update()
+        s = core.fan_ramp_seconds(self.ramp.value())
+        self.ramp_label.setText("1 = new speed sent at once; 100 = current speed to new "
+                                f"speed over {core.FAN_RAMP_MAX_S:g} s in equal steps. Now: "
+                                + ("<b>instant</b>" if s * 1000 < 2 * core.FAN_RAMP_STEP_MS
+                                   else f"<b>{s:.1f} s</b>"))
+
+    def _changed(self, *_):
+        if self._loading:
+            return
+        self._refresh()
+        self._on_change()
+
+
+class FanPage(QWidget):
+    """Fan curve for Custom mode, run by the service while Custom is active."""
+
+    def __init__(self):
+        super().__init__()
+        self._dirty = False
+        self.tabs = QTabWidget()
+        self.editors = {}
+        for m in core.FAN_MODES:
+            ed = FanCurveEditor(m, core.load_fan(m), self._edited)
+            self.editors[m] = ed
+            self.tabs.addTab(ed, core.TUNING_LABELS[m])
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(lambda: self.refresh())
+        save = QPushButton("Save")
+        save.clicked.connect(self._save)
+        buttons = QHBoxLayout()
+        buttons.addWidget(refresh)
+        buttons.addStretch()
+        buttons.addWidget(save)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs)
+        layout.addWidget(self.status)
+        layout.addLayout(buttons)
+        if not core.fan_supported():
+            for ed in self.editors.values():
+                ed.setEnabled(False)
+        self.refresh()
+
+    def _edited(self):
+        self._dirty = True
+        self.refresh("Unsaved changes.")
+
+    def refresh(self, extra=None):
+        if extra is None:
+            extra = "Unsaved changes." if self._dirty else ""
+        if not core.fan_supported():
+            self.status.setText("<b>No fan control found</b> (the kernel's lenovo_wmi_other driver "
+                                "shows no fan here).")
+            return
+        temp, speed, target = core.cpu_temp(), core.fan_speed(), core.fan_target()
+        for ed in self.editors.values():
+            ed.graph.live = (temp, speed)
+            ed.graph.update()
+        try:
+            mode = core.TUNING_LABELS.get(core.effective_mode(), "?")
+        except core.KbdLightError:
+            mode = "?"
+        who = f"curve, target {target} RPM" if target else "firmware"
+        perm = "" if core.fan_writable() else (" <b>The fan can't be set yet:</b> the "
+                                               "72-legion7a-custom.rules udev rule isn't installed.")
+        self.status.setText(f"Current mode: <b>{mode}</b>. CPU <b>{temp:.0f} °C</b>, fans "
+                            f"<b>{speed} RPM</b> ({who}).{perm} {extra}")
+
+    def _save(self):
+        for m, ed in self.editors.items():
+            core.save_fan(ed.fan(), m)
+            ed.set_fan(core.load_fan(m))
+        self._dirty = False
+        core.notify_service_fan()
+        QTimer.singleShot(1500, lambda: self.refresh("Saved."))
+        self.refresh("Saved.")
+
 
 class KeyboardPage(QWidget):
     def __init__(self):
@@ -724,6 +1000,7 @@ class Window(QWidget):
         self.power = PowerPage()
         self.tuning = TuningPage()
         self.keyboard = KeyboardPage()
+        self.fan = FanPage()
         self.power.on_refresh = self.tuning.mode_changed
         self.pages = QTabWidget()
         if not core.model_supported():
@@ -734,6 +1011,7 @@ class Window(QWidget):
             warn.setStyleSheet("background:#5c1a1a; color:white; padding:6px;")
         self.pages.addTab(self.power, "Power mode")
         self.pages.addTab(self.tuning, "Tuning")
+        self.pages.addTab(self.fan, "Fan Control")
         self.pages.addTab(self.keyboard, "Keyboard")
         outer = QVBoxLayout(self)
         if not core.model_supported():
@@ -743,6 +1021,7 @@ class Window(QWidget):
     def changeEvent(self, ev):
         if ev.type() == QEvent.ActivationChange and self.isActiveWindow():
             self.power.refresh()
+            self.fan.refresh()
         super().changeEvent(ev)
 
     def closeEvent(self, ev):

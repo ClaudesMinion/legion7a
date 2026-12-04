@@ -1056,3 +1056,189 @@ def select_mode(mode: str):
             lenovo_profile_path().write_text("performance")
         except OSError as e:
             raise KbdLightError(f"could not leave {fw}: {e}") from None
+
+
+# --- Fan curve (Custom mode only) -------------------------------------------
+# The kernel's lenovo_wmi_other driver exposes the fans as one hwmon channel:
+# fan1_target takes an RPM (0 = firmware control), within fan1_min..fan1_max in
+# steps of fan1_div. The firmware lists one fan, but a target drives both fans
+# and overrides the firmware's own fan control (tested on the 15ASH11). The service drives fan1 from a 4-point curve while
+# Custom mode is active, and hands it back (0) whenever it stops.
+
+FAN_HWMON_NAME = "lenovo_wmi_other"
+FAN_MODES = (CUSTOM,)
+FAN_POINTS = 4
+FAN_TEMP_RANGE = (30, 100)
+FAN_RPM_FALLBACK = (1700, 5700, 100)  # measured min / max / step, if the driver can't say
+FAN_POLL_MS = 2000                    # how often the service reads the temperature
+FAN_RAMP_MAX_S = 8.0                  # ramp setting 100: current -> target over 8 s (speeding up)
+FAN_RAMP_DOWN_S = 8.0                 # slowing down always takes 8 s, whatever the ramp setting
+FAN_RAMP_STEP_MS = 250                # one fan write per step while ramping
+DEFAULT_FAN = {"enabled": True, "ramp": 50,
+               "points": [[45, 1700], [60, 3300], [75, 5200], [90, 5700]]}
+
+
+def _hwmon(name):
+    for h in sorted(Path("/sys/class/hwmon").glob("hwmon*")):
+        try:
+            if (h / "name").read_text().strip() == name:
+                return h
+        except OSError:
+            continue
+    return None
+
+
+def fan_hwmon():
+    h = _hwmon(FAN_HWMON_NAME)
+    return h if h and (h / "fan1_target").exists() else None
+
+
+def _read_int(path, fallback=None):
+    try:
+        return int(Path(path).read_text().strip())
+    except (OSError, ValueError):
+        return fallback
+
+
+def fan_range():
+    """(min, max, step) RPM the fan accepts."""
+    h = fan_hwmon()
+    lo, hi, step = FAN_RPM_FALLBACK
+    if not h:
+        return lo, hi, step
+    return (_read_int(h / "fan1_min", lo), _read_int(h / "fan1_max", hi),
+            _read_int(h / "fan1_div", step) or step)
+
+
+def fan_speed():
+    h = fan_hwmon()
+    return _read_int(h / "fan1_input") if h else None
+
+
+def fan_target():
+    h = fan_hwmon()
+    return _read_int(h / "fan1_target") if h else None
+
+
+def fan_supported() -> bool:
+    return fan_hwmon() is not None
+
+
+def fan_writable() -> bool:
+    h = fan_hwmon()
+    return bool(h) and os.access(h / "fan1_target", os.W_OK)
+
+
+def set_fan_target(rpm: int):
+    """Set fan1 to a fixed RPM (snapped to the fan's range and step), or 0 = firmware."""
+    h = fan_hwmon()
+    if not h:
+        raise KbdLightError("no Lenovo fan control (lenovo_wmi_other hwmon) found")
+    rpm = int(rpm)
+    if rpm:
+        lo, hi, step = fan_range()
+        rpm = max(lo, min(hi, round(rpm / step) * step))
+    if DRY_RUN:
+        print(f"[dry-run] fan1_target = {rpm}", file=sys.stderr)
+        return rpm
+    try:
+        (h / "fan1_target").write_text(f"{rpm}\n")
+    except OSError as e:
+        raise KbdLightError(f"could not set the fan speed: {e}") from e
+    return rpm
+
+
+def cpu_temp():
+    """Tctl from k10temp in °C (the APU's hottest point; CPU and GPU share it)."""
+    h = _hwmon("k10temp")
+    v = _read_int(h / "temp1_input") if h else None
+    return None if v is None else v / 1000
+
+
+def normalize_fan(f):
+    lo_t, hi_t = FAN_TEMP_RANGE
+    lo_r, hi_r, step = fan_range()
+    out = json.loads(json.dumps(DEFAULT_FAN))
+    if isinstance(f, dict):
+        out["enabled"] = bool(f.get("enabled", out["enabled"]))
+        try:
+            out["ramp"] = max(1, min(100, int(f.get("ramp", out["ramp"]))))
+        except (TypeError, ValueError):
+            pass
+        pts = f.get("points")
+        if isinstance(pts, list) and len(pts) == FAN_POINTS:
+            try:
+                out["points"] = [[int(t), int(r)] for t, r in pts]
+            except (TypeError, ValueError):
+                pass
+    pts = sorted(out["points"])
+    for i, (t, r) in enumerate(pts):
+        # Temperatures strictly rising (1 °C apart), speeds never falling.
+        t = max(lo_t + i, min(hi_t - (FAN_POINTS - 1 - i), t))
+        if i:
+            t = max(t, pts[i - 1][0] + 1)
+        r = max(lo_r, min(hi_r, round(r / step) * step))
+        if i:
+            r = max(r, pts[i - 1][1])
+        pts[i] = [t, r]
+    out["points"] = pts
+    return out
+
+
+def fan_curve_ladder(points, index, key):
+    """After point `index` changed (key 0 = temp, 1 = rpm), push the other points
+    so temperatures keep rising and speeds never fall, like the power limits."""
+    pts = [list(p) for p in points]
+    v = pts[index][key]
+    gap = 1 if key == 0 else 0
+    for i in range(index + 1, len(pts)):
+        pts[i][key] = max(pts[i][key], v + gap * (i - index))
+    for i in range(index - 1, -1, -1):
+        pts[i][key] = min(pts[i][key], v - gap * (index - i))
+    return pts
+
+
+def fan_curve_rpm(points, temp):
+    """The curve's RPM at `temp`: flat before the first and after the last point,
+    a straight line between points."""
+    if temp <= points[0][0]:
+        return points[0][1]
+    for (t0, r0), (t1, r1) in zip(points, points[1:]):
+        if temp <= t1:
+            return r0 + (r1 - r0) * (temp - t0) / (t1 - t0)
+    return points[-1][1]
+
+
+def fan_ramp_seconds(ramp) -> float:
+    """Ramp setting 1..100 -> seconds to go from the current to the target speed."""
+    return (max(1, min(100, int(ramp))) - 1) / 99 * FAN_RAMP_MAX_S
+
+
+def load_fan(mode=CUSTOM):
+    try:
+        raw = json.loads(CONFIG_FILE.read_text()).get("fan", {})
+    except (FileNotFoundError, ValueError, OSError):
+        raw = {}
+    return normalize_fan(raw.get(mode))
+
+
+def save_fan(fan, mode=CUSTOM):
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        data = load_config()
+    data.setdefault("fan", {})[mode] = normalize_fan(fan)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(CONFIG_FILE)
+
+
+def notify_service_fan():
+    """Tell kbdlightd a fan curve was saved, so it applies it at once."""
+    import subprocess
+    try:
+        subprocess.run(["systemctl", "--user", "kill", "--signal=SIGUSR1", "kbdlightd.service"],
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
