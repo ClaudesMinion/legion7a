@@ -8,7 +8,8 @@ A control app for the **Lenovo Legion 7 15ASH11** (machine type **83V9**) with a
 > Legion 7 15ASH11 (83V9, Ryzen AI Max+ 388 / Radeon 8060S). On any other model
 > the app shows a warning; power and tuning settings may not work there, or may
 > be unsafe. Not affiliated with or endorsed by Lenovo or AMD.
-
+**Should work with AI Max 392 variant but untested at this time**
+> 
 ## Verified on
 
 Every setting in this app (power modes, firmware limits, power-table fields,
