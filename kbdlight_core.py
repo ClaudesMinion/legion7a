@@ -1071,11 +1071,12 @@ FAN_POINTS = 4
 FAN_TEMP_RANGE = (30, 100)
 FAN_RPM_FALLBACK = (1700, 5700, 100)  # measured min / max / step, if the driver can't say
 FAN_POLL_MS = 2000                    # how often the service reads the temperature
+FAN_SMOOTH_READINGS = 3               # the curve uses the median of this many readings
 FAN_RAMP_MAX_S = 8.0                  # ramp setting 100: current -> target over 8 s (speeding up)
 FAN_RAMP_DOWN_S = 8.0                 # slowing down always takes 8 s, whatever the ramp setting
 FAN_RAMP_STEP_MS = 250                # one fan write per step while ramping
 DEFAULT_FAN = {"enabled": True, "ramp": 50,
-               "points": [[45, 1700], [60, 3300], [75, 5200], [90, 5700]]}
+               "points": [[55, 1700], [62, 2500], [75, 4500], [88, 5700]]}
 
 
 def _hwmon(name):
