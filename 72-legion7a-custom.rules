@@ -1,3 +1,5 @@
 # Legion 7a: let the wheel group set Lenovo's custom-mode power limits
 # (ppt_pl1_spl / ppt_pl2_sppt / ppt_pl3_fppt), so the app needs no password.
 ACTION=="add", SUBSYSTEM=="firmware-attributes", KERNEL=="lenovo-wmi-other-*", RUN+="/bin/sh -c 'chgrp wheel /sys%p/attributes/ppt_*/current_value && chmod g+w /sys%p/attributes/ppt_*/current_value'"
+# ...and the Custom mode fan curve (fan 1 target RPM, 0 = firmware control).
+ACTION=="add", SUBSYSTEM=="hwmon", ATTR{name}=="lenovo_wmi_other", RUN+="/bin/sh -c 'chgrp wheel /sys%p/fan1_target && chmod g+w /sys%p/fan1_target'"

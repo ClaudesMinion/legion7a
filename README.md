@@ -13,7 +13,7 @@ A control app for the **Lenovo Legion 7 15ASH11** (machine type **83V9**) with a
 ## Verified on
 
 Every setting in this app (power modes, firmware limits, power-table fields,
-current and temperature limits, undervolt, keyboard) was checked on exactly this
+current and temperature limits, undervolt, fan control, keyboard) was checked on exactly this
 system. Other BIOS or EC versions may change firmware behaviour.
 
 | | Version |
@@ -42,6 +42,10 @@ system. Other BIOS or EC versions may change firmware behaviour.
 |---|---|
 | ![Custom tuning](docs/screenshots/tuning-custom.png) | ![Battery tuning](docs/screenshots/tuning-battery.png) |
 
+| Fan Control: Custom mode |
+|---|
+| ![Fan Control tab](docs/screenshots/fan-control.png) |
+
 ## What it does
 
 **Power modes**
@@ -49,7 +53,8 @@ system. Other BIOS or EC versions may change firmware behaviour.
   **Custom** (firmware `custom`), both AC only.
 - Keeps Fn+Q, the Fn+Q light, KDE's power-mode menu, `powerprofilesctl` and
   tuned in sync, with KDE popups for every change, including Fn+Q.
-- One consistency check 3 s after the last change; no polling.
+- One consistency check 3 s after the last change; no polling (the one
+  exception is the Custom mode fan curve, below).
 
 **Per-mode tuning**, kept separately for AC and battery (battery: Power saver
 and Balanced only)
@@ -65,6 +70,21 @@ and Balanced only)
 - Settings are sent 3 s after a mode switch settles, and only what changed is
   sent: ryzenadj talks to the chip's power controller without coordinating with
   the graphics driver, and a collision there can freeze the laptop.
+
+**Fan control** (Custom mode only)
+- A 4-point fan curve (CPU temperature to fan speed, 1700-5700 RPM), edited by
+  dragging points on a graph or with the sliders. Between points the fan
+  follows the straight line; below the first and above the last it holds flat.
+- Ramp speed 1-100: 1 sends a higher speed at once; 100 moves from the
+  current speed to the new one over 8 s in equal steps. The clock starts when a
+  change begins and is not restarted by later readings, so a steady climb in
+  temperature can't leave the fans lagging behind.
+- The service reads the temperature every 2 s, but only while Custom mode is
+  active and the curve is on. Leaving Custom, suspend, stopping the service or
+  any error hands the fan straight back to the firmware.
+- One fan speed setting drives both fans and overrides the firmware's fan
+  control while the curve runs. All other modes keep the firmware's fan
+  behaviour.
 
 **Keyboard lighting** (ITE 048d:c115, HID LampArray)
 - Colour by hex, 8 brightness steps, on/off, or hand back to the keyboard's own
@@ -105,14 +125,14 @@ systemctl --user restart kbdlightd
 
 | File | What it is |
 |---|---|
-| `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Keyboard tabs) |
-| `kbdlight` | Command line: `power`, `tune`, `set`, `profile`, `status`, ... |
+| `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Keyboard tabs) |
+| `kbdlight` | Command line: `power`, `tune`, `fan`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles and tuning, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
 | `co_verify.py`, `tune_sweep.py` | `kbdlight tune verify` (undervolt check) and `kbdlight tune sweep` |
 | `70-kbdlight.rules` | Keyboard access for the logged-in user |
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
-| `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits |
+| `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits and fan speed |
 | `tuned/` | `legion-*` tuned profiles and `ppd.conf` mapping |
 | `packaging/` | Arch PKGBUILD and the sudoers example |
 
