@@ -12,6 +12,8 @@ whatever changed it (Fn+Q, the app, KDE, powerprofilesctl).
 
 3 s after the last change (each new change restarts the wait) it checks once
 that the EC mode and power mode agree, and fixes whichever side is behind.
+At start-up the power mode wins: KDE has already set it from its energy
+settings, while the EC still holds the mode it booted in.
 
 Power mode changes from anywhere (KDE, plug/unplug, the app) are written to the
 firmware here, once, so the Fn+Q light follows; tuned's own firmware writes are
@@ -523,7 +525,18 @@ def main():
     loop = GLib.MainLoop()
     sync_ec = watch_fn_q(GLib, lambda: last_mode["value"], osd_extreme, tune)
     sync_ec_ref["fn"] = sync_ec
-    sync_ec()  # start-up: make powerprofilesctl match the EC's current mode
+    # Start-up: the power mode wins. By the time the service starts at login, KDE
+    # has already set the mode from its energy settings (e.g. Power saver on
+    # battery), while the EC still holds the mode it booted in. Bring the EC (and
+    # the Fn+Q light) in line with that, not the other way round.
+    try:
+        mode = core.get_power_mode()
+        sync_ec.hold()  # our own EC write below is not a Fn+Q press
+        writes = core.sync_firmware_to(mode)
+        if writes:
+            log(f"start-up: power mode {mode} -> firmware: {', '.join(writes)}")
+    except core.KbdLightError as e:
+        log(f"start-up firmware sync failed: {e}")
     core.forget_undervolt()  # a service restart doesn't know what was sent before
     tune(force=True)
 
