@@ -483,10 +483,13 @@ class ModeTuningEditor(QWidget):
         self._on_change = on_change
         self._loading = False
 
-        self.enabled = ui.ToggleSwitch("Override the firmware for this mode")
+        locked = mode in core.LIMITS_LOCKED
+        self.enabled = ui.ToggleSwitch("Firmware always overrides this mode's power limits" if locked
+                                       else "Override the firmware for this mode")
         self.enabled.toggled.connect(self._changed)
 
-        limits = QGroupBox("Power limits (CPU + GPU share these)")
+        limits = QGroupBox("Power limits: firmware always overrides" if locked
+                           else "Power limits (CPU + GPU share these)")
         lf = QFormLayout(limits)
         self.limits = {}
         for k in core.LIMIT_KEYS:
@@ -496,20 +499,20 @@ class ModeTuningEditor(QWidget):
             lf.addRow(core.LIMIT_LABELS[k], w)
         s, sl, f = core.FIRMWARE_LIMITS[mode]
         if mode in core.LIMITS_LOCKED:
-            note = ("The firmware keeps adjusting this mode's power limits itself, so they "
-                    "can't be set here. Use Custom mode for fixed limits.")
+            note = ("The firmware sets these itself and pulls higher values back. "
+                    "Use Custom mode for fixed limits.")
         elif mode == core.CUSTOM:
             note = ("Custom mode's limits are set through Lenovo's own firmware settings "
                     "and hold under load.")
         else:
             where = "" if source == "ac" else " (measured on AC)"
-            note = f"Firmware default{where}: {s} / {sl} / {f} W. Lowest allowed: {core.LIMIT_FLOOR[source]} W."
+            note = f"Firmware default{where}: {s} / {sl} / {f} W."
         note_label = QLabel(f"<i>{note}</i>")
         note_label.setWordWrap(True)
         lf.addRow(note_label)
-        if mode in core.LIMITS_LOCKED:
+        if locked:
             self.enabled.setEnabled(False)
-            self.enabled.setToolTip("Not available: the firmware auto-tunes this mode")
+            limits.setEnabled(False)  # greys the title, labels and note too
         elif mode == core.CUSTOM:
             self.enabled.hide()  # Custom always uses its limits
 
