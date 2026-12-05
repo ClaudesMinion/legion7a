@@ -83,6 +83,7 @@ QGroupBox::title {{
 }}
 QGroupBox QWidget {{ background: transparent; font-weight: 400; font-size: 10.5pt; }}
 QGroupBox QLabel {{ color: {TEXT_SOFT}; }}
+QGroupBox::title:disabled, QGroupBox QLabel:disabled {{ color: #5b647a; }}
 QGroupBox QSpinBox, QGroupBox QLineEdit {{ background: {FIELD}; font-family: {_qss_families(MONO_FONTS)}; }}
 
 QPushButton {{
@@ -293,6 +294,7 @@ class ToggleSwitch(QCheckBox):
     """A QCheckBox drawn as an on/off switch, with its text to the right."""
 
     W, H = 44, 24
+    M = 4  # room for the focus ring (drawn 2 px outside the track, with a 2 px pen)
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
@@ -302,10 +304,10 @@ class ToggleSwitch(QCheckBox):
     def sizeHint(self):
         fm = self.fontMetrics()
         w = self.W + (12 + fm.horizontalAdvance(self.text()) if self.text() else 0)
-        return QSize(w + 2, max(self.H + 8, fm.height() + 8))
+        return QSize(w + 2 * self.M, max(self.H + 2 * self.M, fm.height() + 8))
 
     def minimumSizeHint(self):
-        return QSize(self.W + 2, self.H + 8)
+        return QSize(self.W + 2 * self.M, self.H + 2 * self.M)
 
     def hitButton(self, pos):
         return self.rect().contains(pos)
@@ -315,7 +317,7 @@ class ToggleSwitch(QCheckBox):
         p.setRenderHint(QPainter.Antialiasing)
         enabled = self.isEnabled()
         y = (self.height() - self.H) / 2
-        track = QRectF(1, y, self.W, self.H)
+        track = QRectF(self.M, y, self.W, self.H)
         if not enabled:
             p.setOpacity(0.4)
         if self.isChecked():
@@ -336,7 +338,7 @@ class ToggleSwitch(QCheckBox):
         if self.text():
             p.setPen(QColor(TEXT if enabled else "#5b647a"))
             p.setFont(self.font())
-            r = QRectF(self.W + 13, 0, self.width() - self.W - 13, self.height())
+            r = QRectF(self.M + self.W + 12, 0, self.width() - self.M - self.W - 12, self.height())
             p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap, self.text())
 
 
