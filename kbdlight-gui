@@ -524,10 +524,6 @@ class ModeTuningEditor(QWidget):
             tf = QFormLayout(temp_box)
             self.temp = _SliderSpin(*core.TEMP_RANGE, " °C", self._changed)
             tf.addRow("Limit", self.temp)
-            tnote = QLabel(f"<i>The CPU slows down to stay under this. Firmware default: "
-                           f"{core.TEMP_DEFAULT} °C.</i>")
-            tnote.setWordWrap(True)
-            tf.addRow(tnote)
 
         # GPU: the graphics driver's performance level and clock range.
         gpu = QGroupBox("GPU (Radeon graphics)")
