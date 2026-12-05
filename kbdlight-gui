@@ -5,57 +5,105 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kbdlight_core as core  # noqa: E402
+import legion7a_ui as ui  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
     QEvent, QPointF, QRectF, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
 )
 from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QRegularExpressionValidator  # noqa: E402
+from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QColorDialog, QFormLayout, QFrame, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout,
-    QWidget,
+    QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QFormLayout, QFrame, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+    QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 
 class ProfileEditor(QWidget):
+    PRESETS = (("#22E1FF", "Cyan"), ("#6D5DFC", "Violet"), ("#FF3DBB", "Magenta"), ("#FF6A3D", "Orange"),
+               ("#FFD23D", "Amber"), ("#3DDC97", "Green"), ("#FFFFFF", "White"))
+
     def __init__(self, name, profile, on_change):
         super().__init__()
         self.name = name
         self._on_change = on_change
 
-        self.enabled = QCheckBox("Lights on")
-        self.builtin = QCheckBox("Use the keyboard's built-in effects (Fn+Space)")
+        self.enabled = ui.ToggleSwitch("Lights on")
+        self.builtin = ui.ToggleSwitch("Use the keyboard's built-in effects (Fn+Space)")
 
         self.hex = QLineEdit()
         self.hex.setMaxLength(7)
         self.hex.setValidator(QRegularExpressionValidator(QRegularExpression(r"#?[0-9A-Fa-f]{0,6}")))
         self.swatch = QFrame()
-        self.swatch.setFixedSize(28, 22)
-        self.swatch.setFrameShape(QFrame.Box)
+        self.swatch.setFixedSize(26, 26)
         pick = QPushButton("Pick…")
         pick.clicked.connect(self._pick)
         color_row = QHBoxLayout()
-        color_row.addWidget(self.hex)
+        color_row.addWidget(QLabel("Hex"))
         color_row.addWidget(self.swatch)
+        color_row.addWidget(self.hex, 1)
         color_row.addWidget(pick)
 
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(1, core.BRIGHTNESS_LEVELS)  # 8 steps
-        self.slider.setPageStep(1)
-        self.slider.setTickPosition(QSlider.TicksBelow)
-        self.slider.setTickInterval(1)
-        self.bri_label = QLabel()
-        self.bri_label.setMinimumWidth(90)
-        bri_row = QHBoxLayout()
-        bri_row.addWidget(self.slider)
-        bri_row.addWidget(self.bri_label)
+        self.presets = []
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(10)
+        for hexcol, name in self.PRESETS:
+            b = QPushButton()
+            b.setProperty("swatch", True)
+            b.setFixedSize(40, 40)
+            b.setToolTip(name)
+            b.setAccessibleName(name)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, c=hexcol: self._use_preset(c))
+            self.presets.append((hexcol, b))
+            preset_row.addWidget(b)
+        preset_row.addStretch()
 
-        form = QFormLayout(self)
-        form.addRow(self.enabled)
-        form.addRow(self.builtin)
-        form.addRow("Colour (hex)", color_row)
-        form.addRow("Brightness", bri_row)
+        # Brightness: 8 steps, drawn as rising bars (same value()/setValue()/valueChanged as before).
+        self.slider = ui.LevelBars(core.BRIGHTNESS_LEVELS)
+        self.bri_label = ui.set_role(QLabel(), "value")
+
+        self.preview = ui.KeyboardPreview()
+        preview_box = QGroupBox("Preview")
+        pv = QVBoxLayout(preview_box)
+        pv.addWidget(self.preview)
+
+        light_box = QGroupBox("Lighting")
+        lf = QVBoxLayout(light_box)
+        lf.setSpacing(14)
+        lf.addWidget(self.enabled)
+        lf.addWidget(self.builtin)
+        lf.addLayout(preset_row)
+        lf.addLayout(color_row)
+        lf.addStretch()
+
+        bri_box = QGroupBox("Brightness")
+        bf = QVBoxLayout(bri_box)
+        bf.setSpacing(10)
+        head = QHBoxLayout()
+        head.addStretch()
+        head.addWidget(self.bri_label)
+        bf.addLayout(head)
+        bf.addWidget(self.slider)
+        ends = QHBoxLayout()
+        ends.addWidget(ui.set_role(QLabel("Dim"), "muted"))
+        ends.addStretch()
+        ends.addWidget(ui.set_role(QLabel("Full"), "muted"))
+        bf.addLayout(ends)
+        bnote = ui.set_role(QLabel("This profile is applied automatically when you plug in or unplug."), "muted")
+        bnote.setWordWrap(True)
+        bf.addWidget(bnote)
+        bf.addStretch()
+
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        cols.addWidget(light_box, 1)
+        cols.addWidget(bri_box, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(18)
+        layout.addWidget(preview_box)
+        layout.addLayout(cols)
 
         self.set_profile(profile)
         self.enabled.toggled.connect(self._changed)
@@ -92,7 +140,17 @@ class ProfileEditor(QWidget):
             w.setEnabled(on)
         p = self.profile()
         col = p["color"] if p else "#000000"
-        self.swatch.setStyleSheet(f"background:{col};")
+        self.swatch.setStyleSheet(f"background:{col}; border-radius: 7px; border: 1px solid #2a3245;")
+        for hexcol, b in self.presets:
+            b.setEnabled(on)
+            ring = "#ffffff" if p and p["color"].upper() == hexcol else "transparent"
+            b.setStyleSheet(f"background:{hexcol}; border: 3px solid {ring};")
+        self.preview.set_state(self.enabled.isChecked(), self.builtin.isChecked(), col, lv,
+                               core.BRIGHTNESS_LEVELS)
+
+    def _use_preset(self, hexcol):
+        self.hex.setText(hexcol)
+        self._changed()
 
     def _changed(self, *_):
         self._refresh()
@@ -109,48 +167,106 @@ class ProfileEditor(QWidget):
 class PowerPage(QWidget):
     """Power mode switch, via the same power-profiles service KDE uses."""
 
+    DESCRIPTIONS = {
+        "power-saver": "Lowest power draw, quiet fans and the longest battery life.",
+        "balanced": "The firmware picks the limits for everyday work.",
+        "performance": "Higher limits for long loads, managed by the firmware.",
+        core.EXTREME: "Firmware max-power, with your own limits on top.",
+        core.CUSTOM: "Your own fixed power limits and fan curve.",
+    }
+
     def __init__(self):
         super().__init__()
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
-        row = QHBoxLayout()
         self.buttons = {}
         for mode in core.POWER_MODES:
-            b = QPushButton(core.POWER_MODE_LABELS[mode])
-            b.setCheckable(True)
-            b.setMinimumHeight(48)
+            b = ui.ModeCard(mode, core.POWER_MODE_LABELS[mode], self.DESCRIPTIONS[mode])
             self.group.addButton(b)
             self.buttons[mode] = b
-            row.addWidget(b)
             b.clicked.connect(lambda _=False, m=mode: self._set(m))
         for mode in core.SPECIAL_MODES:  # Extreme, Custom
             if not core.special_supported(mode):
                 continue
-            b = QPushButton(core.TUNING_LABELS[mode])
-            b.setCheckable(True)
-            b.setMinimumHeight(48)
+            b = ui.ModeCard(mode, core.TUNING_LABELS[mode], self.DESCRIPTIONS[mode], "AC ONLY")
             self.group.addButton(b)
             self.buttons[mode] = b
-            row.addWidget(b)
             b.clicked.connect(lambda _=False, m=mode: self._set_special(m))
         self._proc = None
+        self.on_tune = None  # set by the window: opens the Tuning tab on the active mode
 
+        # The power source isn't a choice here: it follows what's plugged in.
+        self.source_pill = QLabel()
+        self.source_pill.setStyleSheet("background:#161b27; border:1px solid #252d3e; border-radius:16px;"
+                                       " padding:7px 14px; color:#e8ebf2;")
+        self.battery_note = ui.set_role(QLabel(
+            "On battery the laptop offers Power saver and Balanced only. "
+            "The other modes come back when you plug in."), "muted")
+        self.battery_note.setWordWrap(True)
+
+        # Active mode card.
+        active = QGroupBox("Active mode")
+        al = QVBoxLayout(active)
+        al.setSpacing(14)
+        head = QHBoxLayout()
+        head.setSpacing(16)
+        self.active_tile = ui.set_role(QLabel(), "iconTile")
+        self.active_tile.setProperty("on", True)
+        self.active_tile.setFixedSize(60, 60)
+        self.active_tile.setAlignment(Qt.AlignCenter)
+        head.addWidget(self.active_tile)
         self.details = QLabel()
         self.details.setWordWrap(True)
-        note = QLabel(
-            "Fn+Q also switches these modes. On battery the laptop only offers "
-            "Power saver and Balanced. Extreme and Custom (both purple) are AC only "
-            "and show as Performance in KDE and powerprofilesctl. Custom runs the "
-            "fixed power limits set on its Tuning tab; Fn+Q doesn't select it."
-        )
+        head.addWidget(self.details, 1)
+        al.addLayout(head)
+        self.extra = ui.set_role(QLabel(), "muted")
+        self.extra.setWordWrap(True)
+        al.addWidget(self.extra)
+        tune = QPushButton("Tune this mode")
+        tune.setIcon(ui.icon("arrow", ui.TEXT))
+        tune.setLayoutDirection(Qt.RightToLeft)
+        tune.clicked.connect(lambda: self.on_tune and self.on_tune())
+        trow = QHBoxLayout()
+        trow.addWidget(tune)
+        trow.addStretch()
+        al.addLayout(trow)
+        al.addStretch()
+
+        # What follows the mode.
+        sync = QGroupBox("Kept in sync")
+        sl = QVBoxLayout(sync)
+        sl.setSpacing(10)
+        note = ui.set_role(QLabel(
+            "Fn+Q also switches these modes, and KDE's power menu, powerprofilesctl and tuned "
+            "follow along. Extreme and Custom (both purple on the Fn+Q light) show as Performance "
+            "in KDE and powerprofilesctl. Fn+Q doesn't select Custom."), "muted")
         note.setWordWrap(True)
-        note.setStyleSheet("color: palette(placeholder-text);")
+        sl.addWidget(note)
+        for text in ("Fn+Q and its light", "KDE power menu", "powerprofilesctl", "tuned"):
+            row = QHBoxLayout()
+            tick = QLabel()
+            tick.setPixmap(ui.icon_pixmap("check", ui.GREEN, 16, 2.5))
+            row.addWidget(tick)
+            row.addWidget(QLabel(text), 1)
+            sl.addLayout(row)
+        sl.addStretch()
+
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        cols.addWidget(active, 1)
+        cols.addWidget(sync, 1)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(row)
-        layout.addWidget(self.details)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(18)
+        top = QHBoxLayout()
+        top.addWidget(self.source_pill)
+        top.addSpacing(10)
+        top.addWidget(self.battery_note, 1)
+        layout.addLayout(top)
+        layout.addWidget(ui.FlowRow(list(self.buttons.values())))
+        layout.addLayout(cols)
         layout.addStretch()
-        layout.addWidget(note)
 
         # Follow changes made elsewhere (KDE tray, plug/unplug) as they happen.
         self._watcher = _PropsWatcher(self.refresh)
@@ -197,18 +313,29 @@ class PowerPage(QWidget):
             shown = mode
         busy = self._proc is not None
         for m, b in self.buttons.items():
+            # On battery only Power saver and Balanced exist, so the rest aren't shown at all.
+            b.setVisible(on_ac or m in core.SOURCE_MODES["battery"])
             b.setEnabled(m in allowed and not busy)
             b.setToolTip(tips.get(m, "" if m in allowed else "Only available on AC power"))
             b.setChecked(m == shown)
-        power = "AC" if on_ac else "battery"
+        self.battery_note.setVisible(not on_ac)
+        dot = ui.GREEN if on_ac else ui.AMBER
+        self.source_pill.setText(f"<span style='color:{dot}'>●</span>&nbsp; "
+                                 + ("On AC power" if on_ac else "On battery")
+                                 + "&nbsp; <span style='color:#8b94a9'>· detected automatically</span>")
+        power = "AC power" if on_ac else "battery"
         label = core.TUNING_LABELS.get(shown, shown)
         if self.on_refresh:
             self.on_refresh()
-        self.details.setText(
-            f"Active: <b>{label}</b> (on {power})<br>"
-            f"tuned profile: {core.tuned_profile_for(mode)}<br>"
-            f"Lenovo firmware: {core.lenovo_profile()}"
-        )
+        if shown in ui.ICONS:
+            self.active_tile.setPixmap(ui.icon_pixmap(shown, "white", 28))
+        self._show(label, f"On {power}")
+        self.extra.setText(f"tuned profile: {core.tuned_profile_for(mode)} · "
+                           f"Lenovo firmware: {core.lenovo_profile()}")
+
+    def _show(self, title, line=""):
+        self.details.setText(f"<span style='font-size:20pt; font-weight:700; color:white'>{title}</span>"
+                             + (f"<br><span style='color:#a9b1c3'>{line}</span>" if line else ""))
 
     def _set_special(self, mode):
         # Runs the CLI in the background: it switches to Performance, waits for tuned,
@@ -219,7 +346,7 @@ class PowerPage(QWidget):
         self._proc.finished.connect(lambda code, _s, m=mode: self._special_done(code, m))
         cli = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kbdlight")
         self._proc.start(sys.executable, [cli, "power", mode])
-        self.details.setText(f"Switching to {core.TUNING_LABELS[mode]}…")
+        self._show(f"Switching to {core.TUNING_LABELS[mode]}…")
         self.refresh()
 
     def _special_done(self, code, mode):
@@ -297,7 +424,7 @@ class ModeTuningEditor(QWidget):
         self._on_change = on_change
         self._loading = False
 
-        self.enabled = QCheckBox("Override the firmware for this mode")
+        self.enabled = ui.ToggleSwitch("Override the firmware for this mode")
         self.enabled.toggled.connect(self._changed)
 
         limits = QGroupBox("Power limits (CPU + GPU share these)")
@@ -342,7 +469,7 @@ class ModeTuningEditor(QWidget):
 
         uv = QGroupBox("Undervolt")
         uf = QFormLayout(uv)
-        self.undervolt_on = QCheckBox("Undervolt this mode")
+        self.undervolt_on = ui.ToggleSwitch("Undervolt this mode")
         self.undervolt_on.toggled.connect(self._changed)
         self.undervolt = _SliderSpin(core.UNDERVOLT_MIN, 0, "", self._changed)
         uf.addRow(self.undervolt_on)
@@ -354,7 +481,7 @@ class ModeTuningEditor(QWidget):
 
         clock = QGroupBox("CPU clock")
         cf = QFormLayout(clock)
-        self.boost = QCheckBox("CPU boost (clocks above base)")
+        self.boost = ui.ToggleSwitch("CPU boost (clocks above base)")
         self.boost.toggled.connect(self._changed)
         cf.addRow(self.boost)
 
@@ -365,12 +492,12 @@ class ModeTuningEditor(QWidget):
             w.slider.setPageStep(500)
             return w
 
-        self.min_clock_on = QCheckBox("Set a minimum CPU clock")
+        self.min_clock_on = ui.ToggleSwitch("Set a minimum CPU clock")
         self.min_clock_on.toggled.connect(self._changed)
         self.min_clock = clock_spin()
         cf.addRow(self.min_clock_on)
         cf.addRow("Minimum clock", self.min_clock)
-        self.max_clock_on = QCheckBox("Set a maximum CPU clock")
+        self.max_clock_on = ui.ToggleSwitch("Set a maximum CPU clock")
         self.max_clock_on.toggled.connect(self._changed)
         self.max_clock = clock_spin()
         cf.addRow(self.max_clock_on)
@@ -387,13 +514,27 @@ class ModeTuningEditor(QWidget):
         reset_row.addStretch()
         reset_row.addWidget(reset)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.enabled)
-        layout.addWidget(limits)
+        left = QVBoxLayout()
+        left.setSpacing(18)
+        left.addWidget(limits)
         if temp_box:
-            layout.addWidget(temp_box)
-        layout.addWidget(uv)
-        layout.addWidget(clock)
+            left.addWidget(temp_box)
+        left.addStretch()
+        right = QVBoxLayout()
+        right.setSpacing(18)
+        right.addWidget(uv)
+        right.addWidget(clock)
+        right.addStretch()
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        cols.addLayout(left, 1)
+        cols.addLayout(right, 1)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(16)
+        layout.addWidget(self.enabled)
+        layout.addLayout(cols)
         layout.addLayout(reset_row)
         layout.addStretch()
         self.set_tuning(tuning)
@@ -489,11 +630,12 @@ class TuningPage(QWidget):
             self.sources.addTab(tabs, core.SOURCE_LABELS[src])
         self.sources.currentChanged.connect(lambda _i: self.mode_changed())
 
-        self.status = QLabel()
+        self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
         save = QPushButton("Save")
         save.clicked.connect(self._save)
         self.apply = QPushButton()
+        self.apply.setProperty("primary", True)
         self.apply.clicked.connect(lambda: self._save(apply_now=True))
         self._proc = None
         refresh = QPushButton("Refresh")
@@ -520,6 +662,17 @@ class TuningPage(QWidget):
             pass
         self._dirty = False
         self.mode_changed()
+
+    def show_current(self):
+        """Open the editor for the power source and mode in use now."""
+        src = core.current_source()
+        self.sources.setCurrentIndex(core.SOURCES.index(src))
+        try:
+            ed = self.editors.get((src, core.effective_mode()))
+        except core.KbdLightError:
+            ed = None
+        if ed:
+            self.sources.currentWidget().setCurrentWidget(ed)
 
     def _editor(self):
         return self.sources.currentWidget().currentWidget()
@@ -635,7 +788,8 @@ class FanCurveGraph(QWidget):
 
     def __init__(self, on_drag):
         super().__init__()
-        self.setMinimumHeight(220)
+        self.setMinimumHeight(300)
+        self.setCursor(Qt.PointingHandCursor)
         self.points = []
         self.live = None  # (temp, rpm)
         self._on_drag = on_drag
@@ -644,8 +798,8 @@ class FanCurveGraph(QWidget):
         self.r_lo, self.r_hi, self.r_step = core.fan_range()
 
     def _plot(self):
-        m = 44
-        return QRectF(m, 10, self.width() - m - 12, self.height() - 10 - 28)
+        m = 48
+        return QRectF(m, 14, self.width() - m - 16, self.height() - 14 - 30)
 
     def _to_px(self, t, r):
         a = self._plot()
@@ -662,43 +816,60 @@ class FanCurveGraph(QWidget):
     def paintEvent(self, _ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        pal = self.palette()
         a = self._plot()
-        grid = QColor(pal.text().color())
-        grid.setAlpha(40)
-        p.setPen(QPen(grid, 1))
+        if not self.isEnabled():
+            p.setOpacity(0.45)
+        p.setPen(QPen(QColor("#232a3a"), 1))
         for t in range(self.t_lo, self.t_hi + 1, 10):
             x = self._to_px(t, self.r_lo).x()
             p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
         for r in range(self.r_lo, self.r_hi + 1, 1000):
             y = self._to_px(self.t_lo, r).y()
             p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y))
-        p.setPen(pal.text().color())
+        p.setPen(QColor(ui.FAINT))
         for t in range(self.t_lo, self.t_hi + 1, 10):
             x = self._to_px(t, self.r_lo).x()
-            p.drawText(QRectF(x - 20, a.bottom() + 4, 40, 16), Qt.AlignCenter, f"{t}°")
+            p.drawText(QRectF(x - 20, a.bottom() + 6, 40, 16), Qt.AlignCenter, f"{t}°")
         for r in range(self.r_lo, self.r_hi + 1, 1000):
             y = self._to_px(self.t_lo, r).y()
-            p.drawText(QRectF(0, y - 8, a.left() - 4, 16), Qt.AlignRight | Qt.AlignVCenter, f"{r // 100 / 10:g}k")
+            p.drawText(QRectF(0, y - 8, a.left() - 8, 16), Qt.AlignRight | Qt.AlignVCenter, f"{r // 100 / 10:g}k")
         if not self.points:
             return
-        accent = pal.highlight().color()
-        p.setPen(QPen(accent, 2))
         line = [self._to_px(self.t_lo, self.points[0][1])]
         line += [self._to_px(t, r) for t, r in self.points]
         line.append(self._to_px(self.t_hi, self.points[-1][1]))
-        for a_, b_ in zip(line, line[1:]):
-            p.drawLine(a_, b_)
-        p.setBrush(accent)
-        for t, r in self.points:
-            p.drawEllipse(self._to_px(t, r), self.RADIUS, self.RADIUS)
+        path = QPainterPath(line[0])
+        for pt in line[1:]:
+            path.lineTo(pt)
+        area = QPainterPath(path)
+        area.lineTo(QPointF(a.right(), a.bottom()))
+        area.lineTo(QPointF(a.left(), a.bottom()))
+        area.closeSubpath()
+        fill = QLinearGradient(0, a.top(), 0, a.bottom())
+        fill.setColorAt(0, QColor(109, 93, 252, 90))
+        fill.setColorAt(1, QColor(109, 93, 252, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(fill))
+        p.drawPath(area)
+        pen = QPen(QBrush(ui.gradient(a.left(), 0, a.right(), 0)), 4)
+        pen.setJoinStyle(Qt.RoundJoin)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        for i, (t, r) in enumerate(self.points):
+            ui.card_point(p, self._to_px(t, r), self.RADIUS, selected=(i == self._drag))
         if self.live and self.live[0] is not None:
             t, r = self.live
             t = max(self.t_lo, min(self.t_hi, t))
             pt = self._to_px(t, max(self.r_lo, min(self.r_hi, r or self.r_lo)))
-            p.setPen(QPen(QColor("#e0a000"), 2))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(pt, self.RADIUS + 2, self.RADIUS + 2)
+            glow = QColor(ui.AMBER)
+            glow.setAlpha(70)
+            p.setPen(Qt.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(pt, self.RADIUS + 7, self.RADIUS + 7)
+            p.setBrush(QColor(ui.AMBER))
+            p.drawEllipse(pt, self.RADIUS - 1, self.RADIUS - 1)
 
     def mousePressEvent(self, ev):
         pos = ev.position()
@@ -716,6 +887,7 @@ class FanCurveGraph(QWidget):
 
     def mouseReleaseEvent(self, _ev):
         self._drag = None
+        self.update()
 
 
 class FanCurveEditor(QWidget):
@@ -730,13 +902,22 @@ class FanCurveEditor(QWidget):
         note = QLabel(f"This only edits the fan in <b>{core.TUNING_LABELS[mode]}</b> mode. The other "
                       "modes keep the firmware's own fan behaviour. The curve drives both fans.")
         note.setWordWrap(True)
-        self.enabled = QCheckBox(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
+        self.enabled = ui.ToggleSwitch(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
         self.enabled.toggled.connect(self._changed)
 
+        note.setProperty("role", "muted")
         self.graph = FanCurveGraph(self._dragged)
         curve = QGroupBox("Fan curve (CPU temperature → fan speed)")
-        form = QFormLayout(curve)
-        form.addRow(self.graph)
+        cl = QVBoxLayout(curve)
+        cl.addWidget(self.graph)
+        legend = QHBoxLayout()
+        legend.addWidget(ui.set_role(QLabel("Drag a point, or set it below. The amber dot is "
+                                            "the CPU temperature and fan speed now."), "muted"), 1)
+        cl.addLayout(legend)
+        points = QGroupBox("Points")
+        form = QFormLayout(points)
+        form.setVerticalSpacing(12)
+        form.setHorizontalSpacing(14)
         self.temps, self.rpms = [], []
         for i in range(core.FAN_POINTS):
             temp = QSpinBox()
@@ -744,6 +925,7 @@ class FanCurveEditor(QWidget):
             temp.setSuffix(" °C")
             temp.setKeyboardTracking(False)
             temp.setCorrectionMode(QAbstractSpinBox.CorrectToNearestValue)
+            temp.setMinimumWidth(90)
             temp.valueChanged.connect(lambda _v, i=i: self._point_changed(i, 0))
             rpm = _SliderSpin(lo_r, hi_r, " RPM", lambda i=i: self._point_changed(i, 1))
             rpm.spin.setSingleStep(step)
@@ -753,7 +935,7 @@ class FanCurveEditor(QWidget):
             row = QHBoxLayout()
             row.addWidget(temp)
             row.addWidget(rpm, 1)
-            form.addRow(f"Point {i + 1}", row)
+            form.addRow(f"P{i + 1}", row)
             self.temps.append(temp)
             self.rpms.append(rpm)
 
@@ -771,12 +953,19 @@ class FanCurveEditor(QWidget):
         rrow.addStretch()
         rrow.addWidget(reset)
 
+        self.ramp_label.setProperty("role", "muted")
+        rform.addRow(rrow)
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        cols.addWidget(points, 3)
+        cols.addWidget(ramp_box, 2)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(18)
         layout.addWidget(note)
         layout.addWidget(self.enabled)
         layout.addWidget(curve)
-        layout.addWidget(ramp_box)
-        layout.addLayout(rrow)
+        layout.addLayout(cols)
         layout.addStretch()
         self.set_fan(fan)
 
@@ -850,11 +1039,13 @@ class FanPage(QWidget):
             ed = FanCurveEditor(m, core.load_fan(m), self._edited)
             self.editors[m] = ed
             self.tabs.addTab(ed, core.TUNING_LABELS[m])
-        self.status = QLabel()
+        self.tabs.tabBar().setVisible(self.tabs.count() > 1)  # just Custom today: no tab needed
+        self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(lambda: self.refresh())
         save = QPushButton("Save")
+        save.setProperty("primary", True)
         save.clicked.connect(self._save)
         buttons = QHBoxLayout()
         buttons.addWidget(refresh)
@@ -916,9 +1107,10 @@ class KeyboardPage(QWidget):
             self.editors[name] = ed
             self.tabs.addTab(ed, title)
 
-        self.status = QLabel()
+        self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
         save = QPushButton("Save")
+        save.setProperty("primary", True)
         save.clicked.connect(self._save)
         revert = QPushButton("Apply saved profile")
         revert.clicked.connect(lambda: self._apply_saved())
@@ -994,6 +1186,14 @@ class KeyboardPage(QWidget):
 
 
 class Window(QWidget):
+    PAGES = (
+        ("power", "Power mode", "Pick how the laptop balances speed, heat and battery."),
+        ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
+        ("fan", "Fan Control", "One curve from CPU temperature to fan speed. It drives both fans in Custom mode."),
+        ("keyboard", "Keyboard", "Backlight colour and brightness. AC and battery have their own profiles, switched automatically."),
+    )
+    ICONS = {"power": "power", "tuning": "tuning", "fan": "fan", "keyboard": "keyboard"}
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Legion 7a")
@@ -1001,22 +1201,117 @@ class Window(QWidget):
         self.tuning = TuningPage()
         self.keyboard = KeyboardPage()
         self.fan = FanPage()
-        self.power.on_refresh = self.tuning.mode_changed
-        self.pages = QTabWidget()
+        self.power.on_refresh = self._mode_changed
+        self.power.on_tune = self._open_tuning
+        widgets = {"power": self.power, "tuning": self.tuning, "fan": self.fan, "keyboard": self.keyboard}
+
+        # Sidebar: icon and name, the four sections, and what's running now.
+        side = QFrame()
+        side.setObjectName("Sidebar")
+        side.setFixedWidth(236)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(16, 26, 16, 18)
+        sl.setSpacing(4)
+        brand = QHBoxLayout()
+        brand.setSpacing(12)
+        logo = QLabel()
+        logo.setPixmap(QApplication.windowIcon().pixmap(40, 40))
+        brand.addWidget(logo)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(ui.set_role(QLabel("Legion 7a"), "brand"))
+        names.addWidget(ui.set_role(QLabel("15ASH11 · 83V9"), "muted"))
+        brand.addLayout(names, 1)
+        sl.addLayout(brand)
+        sl.addSpacing(22)
+
+        self.stack = QStackedWidget()
+        self.nav = QButtonGroup(self)
+        self.nav.setExclusive(True)
+        self.nav_buttons = []
+        for i, (key, title, subtitle) in enumerate(self.PAGES):
+            b = QPushButton(title)
+            b.setProperty("nav", True)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(ui.icon(self.ICONS[key], ui.TEXT_SOFT, 18, checked_color="#8f84ff"))
+            self.nav.addButton(b, i)
+            self.nav_buttons.append(b)
+            sl.addWidget(b)
+            self.stack.addWidget(self._wrap(widgets[key], title, subtitle))
+        self.nav.idClicked.connect(self.stack.setCurrentIndex)
+        self.nav_buttons[0].setChecked(True)
+        sl.addStretch()
+
+        card = QFrame()
+        card.setObjectName("StatusCard")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(4)
+        cl.addWidget(ui.set_role(QLabel("NOW RUNNING"), "eyebrow"))
+        self.status_mode = QLabel()
+        self.status_mode.setStyleSheet("font-weight: 600; font-size: 11.5pt;")
+        cl.addWidget(self.status_mode)
+        self.status_source = ui.set_role(QLabel(), "muted")
+        cl.addWidget(self.status_source)
+        sl.addWidget(card)
+
+        main = QVBoxLayout()
+        main.setContentsMargins(0, 0, 0, 0)
+        main.setSpacing(0)
         if not core.model_supported():
-            warn = QLabel(f"<b>Unsupported laptop:</b> this app is made only for the "
-                          f"{core.SUPPORTED_MODEL}. Detected: {core.machine_model()}. "
-                          f"Power and tuning settings may not work or may be unsafe here.")
+            warn = ui.set_role(QLabel(
+                f"<b>Unsupported laptop:</b> this app is made only for the {core.SUPPORTED_MODEL}. "
+                f"Detected: {core.machine_model()}. Power and tuning settings may not work or may be "
+                f"unsafe here."), "warning")
             warn.setWordWrap(True)
-            warn.setStyleSheet("background:#5c1a1a; color:white; padding:6px;")
-        self.pages.addTab(self.power, "Power mode")
-        self.pages.addTab(self.tuning, "Tuning")
-        self.pages.addTab(self.fan, "Fan Control")
-        self.pages.addTab(self.keyboard, "Keyboard")
-        outer = QVBoxLayout(self)
-        if not core.model_supported():
-            outer.addWidget(warn)
-        outer.addWidget(self.pages)
+            wrap = QVBoxLayout()
+            wrap.setContentsMargins(36, 18, 36, 0)
+            wrap.addWidget(warn)
+            main.addLayout(wrap)
+        main.addWidget(self.stack, 1)
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(side)
+        outer.addLayout(main, 1)
+        self._update_status()
+
+    @staticmethod
+    def _wrap(page, title, subtitle):
+        """A page under its heading, scrolling when the window is short."""
+        if page.layout():
+            page.layout().setContentsMargins(0, 0, 0, 0)
+        body = QWidget()
+        body.setObjectName("Page")
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(36, 32, 36, 26)
+        lay.setSpacing(18)
+        lay.addWidget(ui.page_header(title, subtitle))
+        lay.addWidget(page, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(body)
+        return scroll
+
+    def _mode_changed(self):
+        self.tuning.mode_changed()
+        self._update_status()
+
+    def _update_status(self):
+        if not hasattr(self, "status_mode"):
+            return  # the power page refreshes once before the sidebar exists
+        try:
+            self.status_mode.setText(core.TUNING_LABELS.get(core.effective_mode(), "?"))
+        except core.KbdLightError:
+            self.status_mode.setText("Unknown")
+        self.status_source.setText("On AC power" if core.on_ac_power() else "On battery")
+
+    def _open_tuning(self):
+        self.tuning.show_current()
+        self.nav_buttons[1].click()
 
     def changeEvent(self, ev):
         if ev.type() == QEvent.ActivationChange and self.isActiveWindow():
@@ -1039,8 +1334,10 @@ def main():
                      if os.path.exists(os.path.join(here, f))), "")
     app.setWindowIcon(QIcon.fromTheme("legion7a", QIcon(fallback)))
     app.setDesktopFileName("legion7a")
+    ui.apply_theme(app)
     w = Window()
-    w.resize(580, 660)
+    w.setMinimumSize(900, 640)
+    w.resize(1180, 840)
     w.show()
     return app.exec()
 

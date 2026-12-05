@@ -46,7 +46,7 @@ package() {
 
   # App code; /usr/bin links resolve back here, where the scripts find their library.
   install -Dm755 kbdlight kbdlight-gui kbdlightd -t "$lib/"
-  install -Dm644 kbdlight_core.py co_verify.py tune_sweep.py legion7a.svg -t "$lib/"
+  install -Dm644 kbdlight_core.py legion7a_ui.py co_verify.py tune_sweep.py legion7a.svg -t "$lib/"
   install -d "$pkgdir/usr/bin"
   for f in kbdlight kbdlight-gui kbdlightd; do
     ln -s "/usr/lib/$_name/$f" "$pkgdir/usr/bin/$f"

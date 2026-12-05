@@ -1,0 +1,525 @@
+"""Look and feel for the Legion 7a window: the dark theme, icons and a few custom widgets.
+
+Everything here is presentation only. The pages in kbdlight-gui keep all the logic.
+"""
+from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+)
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+# Palette, matching the app icon.
+BG = "#0e1118"
+SIDEBAR = "#11151e"
+CARD = "#161b27"
+CARD_BORDER = "#252d3e"
+FIELD = "#121620"
+FIELD_BORDER = "#2a3245"
+TRACK = "#2a3245"
+TEXT = "#e8ebf2"
+TEXT_SOFT = "#b7bfd0"
+MUTED = "#8b94a9"
+FAINT = "#6f7890"
+CYAN = "#22e1ff"
+VIOLET = "#6d5dfc"
+MAGENTA = "#ff3dbb"
+GREEN = "#3ddc97"
+AMBER = "#ffb020"
+
+BODY_FONTS = ["Inter", "Noto Sans", "Cantarell", "sans-serif"]
+HEADING_FONTS = ["Space Grotesk", "Inter", "Noto Sans", "sans-serif"]
+MONO_FONTS = ["JetBrains Mono", "Noto Sans Mono", "DejaVu Sans Mono", "monospace"]
+
+
+def _qss_families(fams):
+    return ", ".join(f'"{f}"' if " " in f else f for f in fams)
+
+
+GRAD_QSS = (f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {CYAN}, "
+            f"stop:0.55 {VIOLET}, stop:1 {MAGENTA})")
+
+STYLESHEET = f"""
+QWidget {{
+    background: {BG};
+    color: {TEXT};
+    font-family: {_qss_families(BODY_FONTS)};
+    font-size: 10.5pt;
+}}
+QToolTip {{ background: #1b2130; color: {TEXT}; border: 1px solid {CARD_BORDER}; padding: 6px 8px; }}
+QLabel {{ background: transparent; }}
+QLabel:disabled {{ color: #5b647a; }}
+QLabel[role="title"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 24pt; font-weight: 700; }}
+QLabel[role="subtitle"] {{ color: #a9b1c3; font-size: 11pt; }}
+QLabel[role="muted"] {{ color: {MUTED}; }}
+QLabel[role="eyebrow"] {{ color: {MUTED}; font-size: 8.5pt; }}
+QLabel[role="status"] {{ color: {MUTED}; padding: 4px 2px; }}
+QLabel[role="brand"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13pt; font-weight: 700; }}
+QLabel[role="value"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 11pt; }}
+QLabel[role="warning"] {{ background: #3a1620; color: #ffd6de; border: 1px solid #6b2232;
+                         border-radius: 12px; padding: 10px 14px; }}
+
+QFrame#Sidebar {{ background: {SIDEBAR}; border: none; border-right: 1px solid #1f2635; }}
+QFrame#StatusCard {{ background: {CARD}; border: 1px solid #222a3a; border-radius: 14px; }}
+QScrollArea, QScrollArea > QWidget > QWidget#Page {{ background: {BG}; border: none; }}
+
+QGroupBox {{
+    background: {CARD};
+    border: 1px solid {CARD_BORDER};
+    border-radius: 18px;
+    margin-top: 0px;
+    padding: 46px 20px 18px 20px;
+    font-size: 12pt;
+    font-weight: 600;
+}}
+QGroupBox::title {{
+    subcontrol-origin: padding;
+    subcontrol-position: top left;
+    left: 20px;
+    top: 16px;
+    color: {TEXT};
+}}
+QGroupBox QWidget {{ background: transparent; font-weight: 400; font-size: 10.5pt; }}
+QGroupBox QLabel {{ color: {TEXT_SOFT}; }}
+QGroupBox QSpinBox, QGroupBox QLineEdit {{ background: {FIELD}; font-family: {_qss_families(MONO_FONTS)}; }}
+
+QPushButton {{
+    background: transparent;
+    color: {TEXT};
+    border: 1px solid #2f384c;
+    border-radius: 12px;
+    padding: 9px 18px;
+    min-height: 24px;
+}}
+QPushButton:hover {{ background: #171c28; border-color: #3a4560; }}
+QPushButton:pressed {{ background: #1d2335; }}
+QPushButton:disabled {{ color: #5b647a; border-color: #232a3a; }}
+QPushButton[primary="true"] {{ background: {GRAD_QSS}; border: none; color: white; font-weight: 600; }}
+QPushButton[primary="true"]:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+    stop:0 #4be8ff, stop:0.55 #8576ff, stop:1 #ff5fc8); }}
+QPushButton[primary="true"]:disabled {{ background: #252d3e; color: #6f7890; }}
+
+QPushButton[nav="true"] {{
+    text-align: left;
+    padding: 10px 14px;
+    border: 1px solid transparent;
+    color: {TEXT_SOFT};
+    font-size: 10.5pt;
+}}
+QPushButton[nav="true"]:hover {{ background: #171c28; }}
+QPushButton[nav="true"]:checked {{ background: #1d2240; border-color: #343e7a; color: white; font-weight: 600; }}
+
+QPushButton[card="true"] {{
+    background: {CARD};
+    border: 1px solid {CARD_BORDER};
+    border-radius: 18px;
+    padding: 0px;
+    min-height: 176px;  /* the plain QPushButton min-height above would squash the cards */
+    text-align: left;
+}}
+QPushButton[card="true"]:hover {{ border-color: #3a4560; background: #181e2b; }}
+QPushButton[card="true"]:checked {{ background: #1b2040; border: 2px solid {VIOLET}; }}
+QPushButton[card="true"]:disabled {{ background: #131722; border-color: #1f2635; }}
+QPushButton[card="true"] QLabel {{ background: transparent; }}
+QLabel[role="cardTitle"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13pt; font-weight: 700; color: white; }}
+QLabel[role="cardDesc"] {{ color: #a9b1c3; font-size: 9.5pt; }}
+QLabel[role="badge"] {{ background: {TRACK}; color: {TEXT_SOFT}; border-radius: 9px;
+                       padding: 2px 8px; font-size: 8pt; font-weight: 600; }}
+QLabel[role="iconTile"] {{ background: #222838; border-radius: 12px; }}
+QLabel[role="iconTile"][on="true"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+    stop:0 {CYAN}, stop:0.55 {VIOLET}, stop:1 {MAGENTA}); }}
+
+QPushButton[swatch="true"] {{ border-radius: 10px; padding: 0px; min-height: 0px; }}
+
+QSpinBox, QLineEdit {{
+    background: {FIELD};
+    border: 1px solid {FIELD_BORDER};
+    border-radius: 10px;
+    padding: 6px 10px;
+    min-height: 22px;
+    color: white;
+    font-family: {_qss_families(MONO_FONTS)};
+    selection-background-color: {VIOLET};
+}}
+QSpinBox:focus, QLineEdit:focus {{ border-color: {VIOLET}; }}
+QSpinBox:disabled, QLineEdit:disabled {{ color: #5b647a; border-color: #20263a; }}
+QSpinBox::up-button, QSpinBox::down-button {{ width: 0px; border: none; }}
+
+QSlider {{ min-height: 26px; }}
+QSlider::groove:horizontal {{ height: 6px; background: {TRACK}; border-radius: 3px; }}
+QSlider::sub-page:horizontal {{ background: {GRAD_QSS}; border-radius: 3px; }}
+QSlider::sub-page:horizontal:disabled {{ background: #39415a; }}
+QSlider::handle:horizontal {{
+    background: white;
+    border: 4px solid {VIOLET};
+    width: 12px;
+    height: 12px;
+    margin: -7px 0;
+    border-radius: 10px;
+}}
+QSlider::handle:horizontal:disabled {{ border-color: #4a5370; background: #9aa3b8; }}
+
+QTabWidget::pane {{ border: none; background: transparent; }}
+QTabWidget::tab-bar {{ left: 0px; }}
+QTabBar {{ background: transparent; qproperty-drawBase: 0; }}
+QTabBar::tab {{
+    background: {CARD};
+    color: {TEXT_SOFT};
+    border: 1px solid {CARD_BORDER};
+    border-radius: 12px;
+    padding: 9px 18px;
+    margin: 0px 8px 14px 0px;
+}}
+QTabBar::tab:hover {{ border-color: #3a4560; }}
+QTabBar::tab:selected {{ background: #1d2240; color: white; border: 1px solid {VIOLET}; font-weight: 600; }}
+QTabBar::tab:disabled {{ color: #4a5268; }}
+
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px 2px; }}
+QScrollBar::handle:vertical {{ background: #2a3245; border-radius: 3px; min-height: 40px; }}
+QScrollBar::handle:vertical:hover {{ background: #39425a; }}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ height: 0; background: none; }}
+"""
+
+
+def apply_theme(app: QApplication):
+    font = QFont()
+    font.setFamilies(BODY_FONTS)
+    font.setPointSizeF(10.5)
+    app.setFont(font)
+    app.setStyle("Fusion")  # so the stylesheet looks the same under any Plasma style
+    app.setStyleSheet(STYLESHEET)
+
+
+def gradient(x0, y0, x1, y1):
+    g = QLinearGradient(x0, y0, x1, y1)
+    g.setColorAt(0.0, QColor(CYAN))
+    g.setColorAt(0.55, QColor(VIOLET))
+    g.setColorAt(1.0, QColor(MAGENTA))
+    return g
+
+
+def set_role(widget, role):
+    widget.setProperty("role", role)
+    return widget
+
+
+def repolish(widget):
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+# Icons: 24x24 stroke drawings, rendered in any colour.
+ICONS = {
+    "power": '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>',
+    "tuning": '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/>'
+              '<circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+    "fan": '<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 2 4l-4 4"/>'
+           '<path d="M14 12c4 0 7 1 7 4 0 2-2 3-4 2l-4-4"/><path d="M12 14c0 4-1 7-4 7-2 0-3-2-2-4l4-4"/>'
+           '<path d="M10 12c-4 0-7-1-7-4 0-2 2-3 4-2l4 4"/>',
+    "keyboard": '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+    "power-saver": '<path d="M11 20A7 7 0 0 1 4 13c0-6 6-9 16-9 0 10-3 16-9 16zM4 20l7-7"/>',
+    "balanced": '<path d="M12 3v18M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z"/>',
+    "performance": '<path d="M12 14l4-4M3.5 18a10 10 0 1 1 17 0"/>',
+    "extreme": '<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-6 0 2 1 3 3 3 0-3-2-6 0-9z"/>',
+    "custom": '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M16 4v4M10 10v4M18 16v4"/>',
+    "check": '<path d="M5 12l5 5 9-10"/>',
+    "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    "plug": '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
+    "battery": '<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/>',
+}
+
+
+def icon_pixmap(name, color=TEXT_SOFT, size=18, stroke=2.0):
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+           f'stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>')
+    renderer = QSvgRenderer(QByteArray(svg.encode()))
+    app = QApplication.instance()
+    dpr = app.devicePixelRatio() if app else 1.0
+    pix = QPixmap(int(size * dpr), int(size * dpr))
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    renderer.render(p, QRectF(0, 0, size, size))
+    p.end()
+    return pix
+
+
+def icon(name, color=TEXT_SOFT, size=18, checked_color=None):
+    ic = QIcon(icon_pixmap(name, color, size))
+    if checked_color:
+        ic.addPixmap(icon_pixmap(name, checked_color, size), QIcon.Normal, QIcon.On)
+    return ic
+
+
+def page_header(title, subtitle):
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 6)
+    lay.setSpacing(6)
+    lay.addWidget(set_role(QLabel(title), "title"))
+    sub = set_role(QLabel(subtitle), "subtitle")
+    sub.setWordWrap(True)
+    lay.addWidget(sub)
+    return w
+
+
+class ToggleSwitch(QCheckBox):
+    """A QCheckBox drawn as an on/off switch, with its text to the right."""
+
+    W, H = 44, 24
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        w = self.W + (12 + fm.horizontalAdvance(self.text()) if self.text() else 0)
+        return QSize(w + 2, max(self.H + 8, fm.height() + 8))
+
+    def minimumSizeHint(self):
+        return QSize(self.W + 2, self.H + 8)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        enabled = self.isEnabled()
+        y = (self.height() - self.H) / 2
+        track = QRectF(1, y, self.W, self.H)
+        if not enabled:
+            p.setOpacity(0.4)
+        if self.isChecked():
+            p.setBrush(QBrush(gradient(track.left(), 0, track.right(), 0)))
+        else:
+            p.setBrush(QColor(TRACK))
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(track, self.H / 2, self.H / 2)
+        d = self.H - 6
+        x = track.right() - d - 3 if self.isChecked() else track.left() + 3
+        p.setBrush(QColor("white"))
+        p.drawEllipse(QRectF(x, y + 3, d, d))
+        if self.hasFocus():
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(CYAN), 2))
+            p.drawRoundedRect(track.adjusted(-2, -2, 2, 2), self.H / 2 + 2, self.H / 2 + 2)
+        p.setOpacity(1.0)
+        if self.text():
+            p.setPen(QColor(TEXT if enabled else "#5b647a"))
+            p.setFont(self.font())
+            r = QRectF(self.W + 13, 0, self.width() - self.W - 13, self.height())
+            p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap, self.text())
+
+
+class LevelBars(QWidget):
+    """Brightness as a row of rising bars; click a bar (or use the arrow keys) to pick it."""
+
+    valueChanged = Signal(int)
+
+    def __init__(self, levels=8, parent=None):
+        super().__init__(parent)
+        self.levels = levels
+        self._value = levels
+        self.setMinimumHeight(84)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def value(self):
+        return self._value
+
+    def setValue(self, v):
+        v = max(1, min(self.levels, int(v)))
+        if v != self._value:
+            self._value = v
+            self.update()
+            self.valueChanged.emit(v)
+
+    def _bars(self):
+        gap = 8
+        w = (self.width() - gap * (self.levels - 1)) / self.levels
+        h = self.height() - 4
+        for i in range(self.levels):
+            bh = h * (0.28 + 0.72 * (i + 1) / self.levels)
+            yield i + 1, QRectF(i * (w + gap), self.height() - bh, w, bh)
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.35)
+        p.setPen(Qt.NoPen)
+        for n, r in self._bars():
+            if n <= self._value:
+                g = QLinearGradient(0, self.height(), 0, 0)
+                g.setColorAt(0, QColor(CYAN))
+                g.setColorAt(0.55, QColor(VIOLET))
+                g.setColorAt(1, QColor(MAGENTA))
+                p.setBrush(QBrush(g))
+            else:
+                p.setBrush(QColor(CARD_BORDER))
+            p.drawRoundedRect(r, 7, 7)
+        if self.hasFocus():
+            p.setOpacity(1)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(CYAN), 2))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+
+    def mousePressEvent(self, ev):
+        x = ev.position().x()
+        for n, r in self._bars():
+            if x <= r.right() + 4:
+                self.setValue(n)
+                return
+        self.setValue(self.levels)
+
+    def mouseMoveEvent(self, ev):
+        if ev.buttons() & Qt.LeftButton:
+            self.mousePressEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Left, Qt.Key_Down):
+            self.setValue(self._value - 1)
+        elif ev.key() in (Qt.Key_Right, Qt.Key_Up):
+            self.setValue(self._value + 1)
+        else:
+            super().keyPressEvent(ev)
+
+
+class KeyboardPreview(QWidget):
+    """A drawn keyboard that glows in the profile's colour and brightness."""
+
+    ROWS = [
+        (0.62, [1] * 15),
+        (1, [1] * 13 + [2]),
+        (1, [1.5] + [1] * 12 + [1.5]),
+        (1, [1.75] + [1] * 11 + [2.25]),
+        (1, [2.25] + [1] * 10 + [2.75]),
+        (1, [1.25, 1.25, 1.25, 5.75, 1.25, 1.25, 1, 1, 1]),
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.on, self.builtin, self.color, self.level, self.levels = True, False, QColor("#6d5dfc"), 8, 8
+        self.setMinimumHeight(230)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_state(self, on, builtin, color, level, levels=8):
+        self.on, self.builtin, self.level, self.levels = on, builtin, level, levels
+        self.color = QColor(color) if QColor(color).isValid() else QColor("#000000")
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        deck = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor("#1c2230"), 1))
+        p.setBrush(QColor("#0a0c12"))
+        p.drawRoundedRect(deck, 16, 16)
+        pad, gap = 16, 6
+        inner = deck.adjusted(pad, pad, -pad, -pad)
+        units = sum(h for h, _ in self.ROWS)
+        unit_h = (inner.height() - gap * (len(self.ROWS) - 1)) / units
+        frac = self.level / self.levels
+        y = inner.top()
+        for ri, (hu, widths) in enumerate(self.ROWS):
+            kh = hu * unit_h
+            total = sum(widths)
+            unit_w = (inner.width() - gap * (len(widths) - 1)) / total
+            x = inner.left()
+            for w in widths:
+                kw = w * unit_w
+                r = QRectF(x, y, kw, kh)
+                mid = (x + kw / 2 - inner.left()) / inner.width()
+                if not self.on:
+                    fill, glow = QColor("#1a1f2b"), None
+                elif self.builtin:
+                    hue = int(190 + mid * 150 + ri * 6) % 360
+                    fill = QColor.fromHsl(hue, 230, int(255 * (0.30 + 0.30 * frac)))
+                    glow = QColor.fromHsl(hue, 230, 140)
+                else:
+                    fill = QColor(self.color)
+                    fill.setAlphaF(0.2 + 0.8 * frac)
+                    glow = QColor(self.color)
+                if glow is not None:
+                    glow.setAlphaF(0.10 + 0.30 * frac)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(glow)
+                    p.drawRoundedRect(r.adjusted(-3, -3, 3, 3), 8, 8)
+                p.setPen(Qt.NoPen)
+                p.setBrush(fill)
+                p.drawRoundedRect(r, 6, 6)
+                p.setBrush(QColor(0, 0, 0, 70))
+                p.drawRect(QRectF(r.left() + 3, r.bottom() - 2, r.width() - 6, 2))
+                x += kw + gap
+            y += kh + gap
+
+
+class ModeCard(QPushButton):
+    """A large checkable button: icon tile, name, one-line description and an optional badge."""
+
+    def __init__(self, key, title, desc, badge=None, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.setCheckable(True)
+        self.setProperty("card", True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumSize(150, 176)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAccessibleName(title)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 18, 18, 16)
+        lay.setSpacing(8)
+        self.tile = set_role(QLabel(), "iconTile")
+        self.tile.setFixedSize(42, 42)
+        self.tile.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.tile)
+        lay.addSpacing(2)
+        lay.addWidget(set_role(QLabel(title), "cardTitle"))
+        d = set_role(QLabel(desc), "cardDesc")
+        d.setWordWrap(True)
+        lay.addWidget(d)
+        lay.addStretch()
+        if badge:
+            row = QHBoxLayout()
+            row.addWidget(set_role(QLabel(badge), "badge"))
+            row.addStretch()
+            lay.addLayout(row)
+        for child in self.findChildren(QLabel):
+            child.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.toggled.connect(self._restyle)
+        self._restyle(False)
+
+    def _restyle(self, on):
+        self.tile.setProperty("on", bool(on))
+        self.tile.setPixmap(icon_pixmap(self.key, "white" if on else TEXT_SOFT, 22))
+        repolish(self.tile)
+
+    def setChecked(self, on):
+        super().setChecked(on)
+        self._restyle(on)
+
+
+class FlowRow(QWidget):
+    """Mode cards side by side; they share the width equally."""
+
+    def __init__(self, widgets, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
+        for w in widgets:
+            lay.addWidget(w, 1)
+
+
+def card_point(painter, pt, radius, selected=False):
+    """A curve point: dark centre, white ring."""
+    painter.setPen(QPen(QColor("white"), 3))
+    painter.setBrush(QColor(BG))
+    r = radius + (3 if selected else 0)
+    painter.drawEllipse(QPointF(pt), r, r)
