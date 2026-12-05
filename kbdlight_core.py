@@ -9,6 +9,7 @@ third-party libraries are needed.
 import fcntl
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -664,6 +665,137 @@ CLOCK_MIN_MHZ = _cpuinfo_mhz("cpuinfo_min_freq", 620)
 CLOCK_MAX_MHZ = _cpuinfo_mhz("amd_pstate_max_freq", 0) or _cpuinfo_mhz("cpuinfo_max_freq", 5151)
 
 
+# --- GPU (amdgpu) -----------------------------------------------------------
+# The graphics driver's own controls: a performance level and, with overdrive
+# (on in recent kernels), a range for the GPU clock. These go through the driver,
+# which coordinates with the chip's power controller itself (unlike ryzenadj).
+GPU_LEVELS = ("auto", "low", "high", "range")
+GPU_LEVEL_LABELS = {"auto": "Automatic", "low": "Lowest clocks", "high": "Highest clocks",
+                    "range": "Clock range"}
+GPU_LEVEL_FILE = "power_dpm_force_performance_level"
+GPU_OD_FILE = "pp_od_clk_voltage"
+GPU_CLOCK_STEP = 50
+
+
+def gpu_device():
+    """The amdgpu device directory in sysfs, or None."""
+    for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
+        dev = card / "device"
+        try:
+            if (dev / "vendor").read_text().strip() == "0x1002" and (dev / GPU_LEVEL_FILE).exists():
+                return dev
+        except OSError:
+            continue
+    return None
+
+
+def gpu_od():
+    """((current min, current max), (lowest, highest allowed)) GPU clock in MHz from
+    the driver's overdrive table, or None without overdrive."""
+    dev = gpu_device()
+    try:
+        text = (dev / GPU_OD_FILE).read_text()
+    except (TypeError, OSError):
+        return None
+    cur, allowed, section = {}, None, None
+    for line in text.splitlines():
+        s = line.strip()
+        if s.endswith(":"):
+            section = s[:-1]
+            continue
+        m = re.match(r"(\d+):\s*(\d+)\s*mhz", s, re.I)
+        if section == "OD_SCLK" and m:
+            cur[int(m[1])] = int(m[2])
+        m = re.match(r"sclk:\s*(\d+)\s*mhz\s+(\d+)\s*mhz", s, re.I)
+        if section == "OD_RANGE" and m:
+            allowed = (int(m[1]), int(m[2]))
+    if 0 not in cur or 1 not in cur or not allowed:
+        return None
+    return (cur[0], cur[1]), allowed
+
+
+_od = gpu_od()
+GPU_CLOCK_RANGE = _od[1] if _od else (600, 3000)
+
+
+def gpu_supported() -> bool:
+    return gpu_device() is not None
+
+
+def gpu_writable() -> bool:
+    """Can we change the level and the clock range (udev rule installed)?"""
+    dev = gpu_device()
+    return bool(dev) and all(os.access(dev / f, os.W_OK) for f in (GPU_LEVEL_FILE, GPU_OD_FILE)
+                             if (dev / f).exists())
+
+
+def gpu_level() -> str:
+    """The driver's performance level now: auto, low, high, manual, profile_*."""
+    try:
+        return (gpu_device() / GPU_LEVEL_FILE).read_text().strip()
+    except (TypeError, OSError):
+        return "?"
+
+
+def gpu_clock() -> int:
+    """The GPU clock now, in MHz (0 if unknown)."""
+    dev = gpu_device()
+    for f in (dev.glob("hwmon/hwmon*/freq1_input") if dev else ()):
+        try:
+            return int(f.read_text()) // 1_000_000
+        except (OSError, ValueError):
+            pass
+    return 0
+
+
+def gpu_state() -> str:
+    """Short description of the GPU setting in force, e.g. 'auto' or 'range 600-1500 MHz'."""
+    level, od = gpu_level(), gpu_od()
+    if level == "manual" and od:
+        return f"range {od[0][0]}-{od[0][1]} MHz"
+    return level
+
+
+def _gpu_write(name, value):
+    path = gpu_device() / name
+    if DRY_RUN:
+        print(f"[dry-run] {value} > {path}", file=sys.stderr)
+        return
+    try:
+        path.write_text(value + "\n")
+    except PermissionError:
+        raise KbdLightError("no permission to change the GPU settings: install the udev rules "
+                            "(system-install.sh or the package)") from None
+    except OSError as e:
+        raise KbdLightError(f"the graphics driver refused '{value}' for {name}: {e}") from None
+
+
+def apply_gpu(t) -> list:
+    """Bring the GPU to a mode's setting. Writes only what differs; returns what it did."""
+    if not gpu_supported():
+        return []
+    want, level, od = t["gpu_level"], gpu_level(), gpu_od()
+    if want == "range":
+        lo, hi = t["gpu_min_clock"], t["gpu_max_clock"]
+        if level == "manual" and od and od[0] == (lo, hi) and not DRY_RUN:
+            return []
+        if not od and not DRY_RUN:
+            raise KbdLightError("the graphics driver has no overdrive table: GPU clock range unavailable")
+        _gpu_write(GPU_LEVEL_FILE, "manual")  # the range can only be set in manual
+        _gpu_write(GPU_OD_FILE, f"s 0 {lo}")
+        _gpu_write(GPU_OD_FILE, f"s 1 {hi}")
+        _gpu_write(GPU_OD_FILE, "c")
+        return [f"GPU clock {lo}-{hi} MHz"]
+    if level == want and not DRY_RUN:
+        return []
+    if level == "manual" and od:
+        # Leaving a clock range: put the driver's own range back first.
+        _gpu_write(GPU_OD_FILE, "r")
+        _gpu_write(GPU_OD_FILE, "c")
+    _gpu_write(GPU_LEVEL_FILE, want)
+    return [f"GPU {want}"]
+
+
 def default_tuning(mode):
     s, sl, f = FIRMWARE_LIMITS[mode]
     if mode == CUSTOM:
@@ -674,7 +806,8 @@ def default_tuning(mode):
             "undervolt_enabled": False, "undervolt": 0, "temp_limit": TEMP_DEFAULT,
             "min_clock_enabled": fast, "min_clock": 1800,
             "max_clock_enabled": mode == "power-saver", "max_clock": 1800 if mode == "power-saver" else CLOCK_MAX_MHZ,
-            "boost": fast}
+            "boost": fast,
+            "gpu_level": "auto", "gpu_min_clock": GPU_CLOCK_RANGE[0], "gpu_max_clock": GPU_CLOCK_RANGE[1]}
 
 
 def enforce_ladder(t, key):
@@ -716,6 +849,13 @@ def normalize_tuning(mode, t, source="ac"):
         out[k] = max(CLOCK_MIN_MHZ, min(CLOCK_MAX_MHZ, int(out[k])))
     if out["min_clock_enabled"] and out["max_clock_enabled"]:
         out["max_clock"] = max(out["max_clock"], out["min_clock"])
+    if out["gpu_level"] not in GPU_LEVELS:
+        out["gpu_level"] = "auto"
+    glo, ghi = GPU_CLOCK_RANGE
+    for k in ("gpu_min_clock", "gpu_max_clock"):
+        v = max(glo, min(ghi, int(out[k])))
+        out[k] = glo + round((v - glo) / GPU_CLOCK_STEP) * GPU_CLOCK_STEP if v not in (glo, ghi) else v
+    out["gpu_max_clock"] = max(out["gpu_max_clock"], out["gpu_min_clock"])
     return out
 
 
@@ -845,6 +985,19 @@ def remember_firmware_limits(mode, source, limits):
 
 def custom_limits_sent() -> bool:
     return LIMITS_RECORD.exists()
+
+
+def test_undervolt(steps: int) -> str:
+    """Send an undervolt now without saving it (the app's test). The saved one comes
+    back with the next mode change, and a restart starts from 0, so a value that
+    crashes the laptop is never applied at boot."""
+    steps = max(UNDERVOLT_MIN, min(0, int(steps)))
+    if sent_undervolt() == steps and not DRY_RUN:
+        return ""
+    _run_sudo(["ryzenadj", f"--set-coall={_co_value(steps)}"])
+    if not DRY_RUN:
+        CO_RECORD.write_text(str(steps))
+    return f"undervolt {steps} (testing, not saved)"
 
 
 def undervolt_target(t) -> int:
@@ -996,6 +1149,7 @@ def apply_tuning(mode=None) -> str:
     if abs(current_min_clock() - lo) > 1 or DRY_RUN:
         _run_sudo(["cpupower", "frequency-set", "-d", f"{lo}MHz"])
         done.append(f"min clock {lo} MHz")
+    done += apply_gpu(t)  # last: a missing udev rule here doesn't hold up the rest
     return f"{mode} on {source}: " + ("; ".join(done) if done else "already in force")
 
 
@@ -1087,12 +1241,9 @@ FAN_MODES = (CUSTOM,)
 FAN_POINTS = 4
 FAN_TEMP_RANGE = (30, 100)
 FAN_RPM_FALLBACK = (1700, 5700, 100)  # measured min / max / step, if the driver can't say
-FAN_POLL_MS = 2000                    # how often the service reads the temperature
-FAN_SMOOTH_READINGS = 3               # the curve uses the median of this many readings
-FAN_RAMP_MAX_S = 8.0                  # ramp setting 100: current -> target over 8 s (speeding up)
-FAN_RAMP_DOWN_S = 8.0                 # slowing down always takes 8 s, whatever the ramp setting
-FAN_RAMP_STEP_MS = 250                # one fan write per step while ramping
-DEFAULT_FAN = {"enabled": True, "ramp": 50,
+FAN_POLL_MS = 1000                    # how often the service reads the temperature
+FAN_SMOOTH_RANGE = (1, 10)            # seconds of readings the curve averages (1 = latest only)
+DEFAULT_FAN = {"enabled": True, "smooth": 5,
                "points": [[55, 1700], [62, 2500], [75, 4500], [88, 5700]]}
 
 
@@ -1180,7 +1331,13 @@ def normalize_fan(f):
     if isinstance(f, dict):
         out["enabled"] = bool(f.get("enabled", out["enabled"]))
         try:
-            out["ramp"] = max(1, min(100, int(f.get("ramp", out["ramp"]))))
+            if "smooth" in f:
+                s = int(f["smooth"])
+            elif "ramp" in f:  # older setting: ramp 1-100 becomes the nearest 1-10 s
+                s = round(1 + (int(f["ramp"]) - 1) / 99 * 9)
+            else:
+                s = out["smooth"]
+            out["smooth"] = max(FAN_SMOOTH_RANGE[0], min(FAN_SMOOTH_RANGE[1], s))
         except (TypeError, ValueError):
             pass
         pts = f.get("points")
@@ -1227,9 +1384,17 @@ def fan_curve_rpm(points, temp):
     return points[-1][1]
 
 
-def fan_ramp_seconds(ramp) -> float:
-    """Ramp setting 1..100 -> seconds to go from the current to the target speed."""
-    return (max(1, min(100, int(ramp))) - 1) / 99 * FAN_RAMP_MAX_S
+def fan_smoothed_temp(readings, seconds, points):
+    """The temperature the curve uses: the mean of the last `seconds` readings
+    (one a second), so the split-second spikes the CPU sensor shows whenever a
+    program starts barely move it. Safety: once the latest reading reaches the
+    curve's top point, it is used as it is, so the fans never wait on the average
+    when the CPU is that hot."""
+    latest = readings[-1]
+    if latest >= points[-1][0]:
+        return latest
+    window = readings[-seconds:]
+    return sum(window) / len(window)
 
 
 def load_fan(mode=CUSTOM):
@@ -1260,3 +1425,133 @@ def notify_service_fan():
                        capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+# --- Battery charging and firmware switches ---------------------------------
+# The battery's charge mode (Standard / Rapid charge / Conservation) and the
+# ideapad driver's Fn lock and Always-on USB. The firmware keeps all of them
+# across restarts. Writable by the admin group through 72-legion7a-custom.rules.
+CHARGE_MODES = ("Standard", "Fast", "Long_Life")  # the kernel's names
+CHARGE_LABELS = {"Standard": "Standard", "Fast": "Rapid charge", "Long_Life": "Conservation"}
+CHARGE_NOTES = {
+    "Standard": "Charges normally, to 100%.",
+    "Fast": "Charges faster, but runs warmer and wears the battery a little faster over time.",
+    "Long_Life": "Stops at about 80% to make the battery last longer. Best if the laptop is "
+                 "mostly plugged in.",
+}
+IDEAPAD_SWITCHES = {"fn_lock": "Fn lock", "usb_charging": "Always-on USB"}
+
+
+def battery_dir():
+    """The battery in sysfs (the one with a charge mode, if any), or None."""
+    batteries = []
+    for ps in sorted(Path("/sys/class/power_supply").iterdir()):
+        try:
+            if (ps / "type").read_text().strip() == "Battery":
+                batteries.append(ps)
+        except OSError:
+            continue
+    return next((b for b in batteries if (b / "charge_types").exists()), None) or \
+        (batteries[0] if batteries else None)
+
+
+def battery_status():
+    """(percent, status) e.g. (69, 'Charging'), or None without a battery."""
+    b = battery_dir()
+    try:
+        return int((b / "capacity").read_text()), (b / "status").read_text().strip()
+    except (TypeError, OSError, ValueError):
+        return None
+
+
+def charge_modes():
+    """(available kernel names, current one), or None if the battery has no charge mode."""
+    b = battery_dir()
+    try:
+        words = (b / "charge_types").read_text().split()
+    except (TypeError, OSError):
+        return None
+    current = next((w[1:-1] for w in words if w.startswith("[")), None)
+    available = [w.strip("[]") for w in words]
+    return [m for m in CHARGE_MODES if m in available], current
+
+
+def charge_writable() -> bool:
+    b = battery_dir()
+    return bool(b) and os.access(b / "charge_types", os.W_OK)
+
+
+def set_charge_mode(mode):
+    modes = charge_modes()
+    if not modes or mode not in modes[0]:
+        raise KbdLightError(f"charge mode {mode} isn't available here")
+    if DRY_RUN:
+        print(f"[dry-run] charge_types -> {mode}", file=sys.stderr)
+        return
+    try:
+        (battery_dir() / "charge_types").write_text(mode)
+    except PermissionError:
+        raise KbdLightError("no permission to change the charge mode: install the udev rules "
+                            "(system-install.sh or the package)") from None
+    except OSError as e:
+        raise KbdLightError(f"could not set the charge mode: {e}") from None
+
+
+def _ideapad_file(name):
+    for d in Path("/sys/bus/platform/drivers/ideapad_acpi").glob("VPC2004*"):
+        if (d / name).exists():
+            return d / name
+    return None
+
+
+def ideapad_switch(name):
+    """True / False for an ideapad switch (fn_lock, usb_charging), None if absent."""
+    p = _ideapad_file(name)
+    try:
+        return p.read_text().strip() == "1"
+    except (AttributeError, OSError):
+        return None
+
+
+def ideapad_writable(name) -> bool:
+    p = _ideapad_file(name)
+    return bool(p) and os.access(p, os.W_OK)
+
+
+def set_ideapad_switch(name, on):
+    p = _ideapad_file(name)
+    if not p:
+        raise KbdLightError(f"{IDEAPAD_SWITCHES.get(name, name)} isn't available here")
+    if DRY_RUN:
+        print(f"[dry-run] {name} -> {int(on)}", file=sys.stderr)
+        return
+    try:
+        p.write_text("1" if on else "0")
+    except PermissionError:
+        raise KbdLightError(f"no permission to change {IDEAPAD_SWITCHES.get(name, name)}: install "
+                            "the udev rules (system-install.sh or the package)") from None
+    except OSError as e:
+        raise KbdLightError(f"could not set {IDEAPAD_SWITCHES.get(name, name)}: {e}") from None
+
+
+def reboot_to_firmware():
+    """Restart now, straight into the BIOS setup screen."""
+    import subprocess
+    if DRY_RUN:
+        print("[dry-run] systemctl reboot --firmware-setup", file=sys.stderr)
+        return
+    r = subprocess.run(["systemctl", "reboot", "--firmware-setup"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise KbdLightError((r.stderr or r.stdout).strip() or "could not restart into the BIOS setup")
+
+
+def firmware_setup_supported() -> bool:
+    """Can systemd restart straight into the BIOS setup on this machine?"""
+    import subprocess
+    try:
+        r = subprocess.run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+                            "org.freedesktop.login1.Manager", "CanRebootToFirmwareSetup"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and '"yes"' in r.stdout

@@ -18,7 +18,7 @@ for r in 70-kbdlight.rules 71-legion7a-extreme.rules 72-legion7a-custom.rules; d
     chmod 644 "/etc/udev/rules.d/$r"
 done
 udevadm control --reload
-udevadm trigger --subsystem-match=hidraw --subsystem-match=platform-profile --subsystem-match=firmware-attributes --subsystem-match=hwmon --action=add
+udevadm trigger --subsystem-match=hidraw --subsystem-match=platform-profile --subsystem-match=firmware-attributes --subsystem-match=hwmon --subsystem-match=drm --subsystem-match=platform --subsystem-match=power_supply --action=add
 udevadm settle
 sh "$DIR/tuned/install.sh"
 

@@ -156,7 +156,8 @@ systemctl --user restart kbdlightd
 What `system-install.sh` does as root:
 - Installs the udev rules into `/etc/udev/rules.d`. They give your admin group
   (`wheel`, or `sudo` on Debian and Ubuntu) access to the firmware power modes,
-  Custom mode's power limits and the fan speed.
+  Custom mode's power limits, the fan speed, the GPU settings, the battery
+  charge mode, Fn lock and Always-on USB.
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.

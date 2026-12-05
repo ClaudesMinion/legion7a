@@ -19,8 +19,9 @@ Power mode changes from anywhere (KDE, plug/unplug, the app) are written to the
 firmware here, once, so the Fn+Q light follows; tuned's own firmware writes are
 disabled in the legion-* profiles.
 
-In Custom mode only, it runs the user's fan curve: every 2 s it reads the CPU
-temperature and sets the fans to the curve's speed (ramping there if asked). That
+In Custom mode only, it runs the user's fan curve: every second it reads the CPU
+temperature and sets the fans to the curve's speed for the average of the last
+1-10 s of readings (the user's smoothing setting). That
 is the one timer it keeps; it runs only while Custom mode is active, and the
 fan goes back to firmware control whenever it stops (leaving Custom, suspend,
 service stop, errors).
@@ -58,14 +59,10 @@ class FanCurve:
     def __init__(self, GLib):
         self.GLib = GLib
         self.poll_id = None
-        self.ramp_id = None
         self.sent = None        # last RPM we wrote (None: firmware in control)
         self.cfg = None
         self.cfg_mtime = None
-        self.target = None
-        self.deadline = None    # when the change in progress must be finished
-        self.direction = 0      # +1 speeding up, -1 slowing down
-        self.history = []       # last few temperature readings, for smoothing
+        self.history = []       # recent temperature readings, one a second
 
     def active(self):
         return self.poll_id is not None
@@ -102,23 +99,20 @@ class FanCurve:
 
     def stop(self, reason=""):
         was = self.active() or self.sent is not None
-        for attr in ("poll_id", "ramp_id"):
-            if getattr(self, attr) is not None:
-                self.GLib.source_remove(getattr(self, attr))
-                setattr(self, attr, None)
+        if self.poll_id is not None:
+            self.GLib.source_remove(self.poll_id)
+            self.poll_id = None
         if self.sent is not None:
             try:
                 core.set_fan_target(0)
             except core.KbdLightError as e:
                 log(f"fan curve: could not hand the fan back to the firmware: {e}")
-        self.sent = self.target = self.deadline = None
+        self.sent = None
         if was:
             log(f"fan curve off{f' ({reason})' if reason else ''}: firmware controls the fan")
 
-    def _write(self, rpm):
-        self.sent = core.set_fan_target(rpm)
-
     def _tick(self):
+        """One reading a second: average the last few seconds, set the curve's speed."""
         try:
             cfg = self._load()
             if not cfg["enabled"]:
@@ -128,79 +122,18 @@ class FanCurve:
             raw = core.cpu_temp()
             if raw is None:
                 raise core.KbdLightError("no CPU temperature")
-            # Tctl jumps for a split second whenever a program starts. The median
-            # of the last 3 readings ignores a single spike but still follows a
-            # real rise one reading later.
-            self.history = (self.history + [raw])[-core.FAN_SMOOTH_READINGS:]
-            temp = sorted(self.history)[len(self.history) // 2]
+            self.history = (self.history + [raw])[-core.FAN_SMOOTH_RANGE[1]:]
+            temp = core.fan_smoothed_temp(self.history, cfg["smooth"], cfg["points"])
             lo, hi, step = core.fan_range()
             target = max(lo, min(hi, round(core.fan_curve_rpm(cfg["points"], temp) / step) * step))
-            if target != self.target:
-                self.target = target
-                current = self.sent if self.sent is not None else (core.fan_speed() or target)
-                # Speeding up follows the ramp setting; slowing down always takes
-                # 8 s, so the fans keep pushing heat out while the APU cools.
-                seconds = (core.fan_ramp_seconds(cfg["ramp"]) if target >= current
-                           else core.FAN_RAMP_DOWN_S)
-                self._ramp_to(target, seconds)
+            if target != self.sent:
+                self.sent = core.set_fan_target(target)
         except core.KbdLightError as e:
             log(f"fan curve failed: {e}")
             self.poll_id = None
             self.stop("error")
             return False
         return True
-
-    def _ramp_to(self, target, seconds):
-        """Move the fans to `target` within `seconds` of when this change began.
-
-        The clock starts at the reading that first moved the target away from
-        the fan's speed, and is NOT restarted by later readings: if the
-        temperature keeps rising, the next targets are reached in whatever time
-        is left, and once the window is used up the speed is set at once (so a
-        steady climb can't keep the fan lagging behind). The same holds when
-        slowing down (always 8 s). A reversal of direction starts a new clock."""
-        import time
-        if self.ramp_id is not None:
-            self.GLib.source_remove(self.ramp_id)
-            self.ramp_id = None
-        start = self.sent if self.sent is not None else (core.fan_speed() or target)
-        if start == target:
-            self.deadline = None
-            if self.sent != target:
-                self._write(target)
-            return
-        now = time.monotonic()
-        direction = 1 if target > start else -1
-        if self.deadline is None or direction != self.direction:
-            self.deadline = now + seconds  # a new change (or a reversal): its clock starts now
-            self.direction = direction
-        steps = int((self.deadline - now) * 1000 // core.FAN_RAMP_STEP_MS)
-        if steps < 2:
-            self._write(target)  # instant setting, or the window is used up
-            self.deadline = None
-            return
-        # Equal steps from the current speed to the target over the time left.
-        _lo, _hi, unit = core.fan_range()
-        plan = [round((start + (target - start) * i / steps) / unit) * unit for i in range(1, steps + 1)]
-
-        def step():
-            try:
-                rpm = plan.pop(0)
-                if rpm != self.sent:
-                    self._write(rpm)
-            except core.KbdLightError as e:
-                log(f"fan curve failed: {e}")
-                self.ramp_id = None
-                self.stop("error")
-                return False
-            if plan:
-                return True
-            self.ramp_id = None
-            self.deadline = None  # target met
-            return False
-
-        self.ramp_id = self.GLib.timeout_add(core.FAN_RAMP_STEP_MS, step)
-        step()
 
 
 def watch_fn_q(GLib, cached_mode, on_extreme=lambda entered, left=None: None, on_settled=lambda: None):
