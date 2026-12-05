@@ -8,7 +8,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 # Palette, matching the app icon.
@@ -116,7 +116,7 @@ QPushButton[card="true"] {{
     border: 1px solid {CARD_BORDER};
     border-radius: 18px;
     padding: 0px;
-    min-height: 176px;  /* the plain QPushButton min-height above would squash the cards */
+    min-height: 0px;  /* ModeCard sizes itself to its text (176 px at least) */
     text-align: left;
 }}
 QPushButton[card="true"]:hover {{ border-color: #3a4560; background: #181e2b; }}
@@ -131,6 +131,9 @@ QLabel[role="iconTile"] {{ background: #222838; border-radius: 12px; }}
 QLabel[role="iconTile"][on="true"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
     stop:0 {CYAN}, stop:0.55 {VIOLET}, stop:1 {MAGENTA}); }}
 
+QPushButton[segment="true"] {{ padding: 9px 16px; }}
+QPushButton[segment="true"]:checked {{ background: #1d2240; border: 1px solid {VIOLET}; color: white;
+                                      font-weight: 600; }}
 QPushButton[swatch="true"] {{ border-radius: 10px; padding: 0px; min-height: 0px; }}
 
 QSpinBox, QLineEdit {{
@@ -147,6 +150,21 @@ QSpinBox:focus, QLineEdit:focus {{ border-color: {VIOLET}; }}
 QSpinBox:disabled, QLineEdit:disabled {{ color: #5b647a; border-color: #20263a; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0px; border: none; }}
 
+QComboBox {{
+    background: {FIELD};
+    border: 1px solid {FIELD_BORDER};
+    border-radius: 10px;
+    padding: 6px 10px;
+    min-height: 22px;
+    color: white;
+}}
+QComboBox:focus, QComboBox:on {{ border-color: {VIOLET}; }}
+QComboBox:disabled {{ color: #5b647a; border-color: #20263a; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox QAbstractItemView {{ background: #1b2130; color: {TEXT}; border: 1px solid {CARD_BORDER};
+                              selection-background-color: #1d2240; outline: 0; padding: 4px; }}
+QGroupBox QComboBox {{ background: {FIELD}; }}
+
 QSlider {{ min-height: 26px; }}
 QSlider::groove:horizontal {{ height: 6px; background: {TRACK}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {GRAD_QSS}; border-radius: 3px; }}
@@ -160,6 +178,9 @@ QSlider::handle:horizontal {{
     border-radius: 10px;
 }}
 QSlider::handle:horizontal:disabled {{ border-color: #4a5370; background: #9aa3b8; }}
+/* A value being tried out but not saved yet (the undervolt test): grey. */
+QSlider[unsaved="true"]::sub-page:horizontal {{ background: #6b7280; }}
+QSlider[unsaved="true"]::handle:horizontal {{ border-color: #6b7280; background: #d1d5db; }}
 
 QTabWidget::pane {{ border: none; background: transparent; }}
 QTabWidget::tab-bar {{ left: 0px; }}
@@ -225,6 +246,9 @@ ICONS = {
     "extreme": '<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-6 0 2 1 3 3 3 0-3-2-6 0-9z"/>',
     "custom": '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M16 4v4M10 10v4M18 16v4"/>',
     "check": '<path d="M5 12l5 5 9-10"/>',
+    "system": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3'
+              'M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+    "chevron": '<path d="M6 9l6 6 6-6"/>',
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     "plug": '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
     "battery": '<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/>',
@@ -314,6 +338,19 @@ class ToggleSwitch(QCheckBox):
             p.setFont(self.font())
             r = QRectF(self.W + 13, 0, self.width() - self.W - 13, self.height())
             p.drawText(r, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap, self.text())
+
+
+class ComboBox(QComboBox):
+    """A QComboBox with a drawn chevron (the stylesheet hides the style's own arrow)."""
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        p = QPainter(self)
+        if not self.isEnabled():
+            p.setOpacity(0.4)
+        size = 14
+        p.drawPixmap(self.width() - size - 12, (self.height() - size) // 2,
+                     icon_pixmap("chevron", TEXT_SOFT, size, 2.2))
 
 
 class LevelBars(QWidget):
@@ -469,8 +506,11 @@ class ModeCard(QPushButton):
         self.setCheckable(True)
         self.setProperty("card", True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumSize(150, 176)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(150)
+        # Grow to fit the description when the cards get narrow (five on AC).
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
         self.setAccessibleName(title)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 18, 18, 16)
@@ -486,6 +526,7 @@ class ModeCard(QPushButton):
         lay.addWidget(d)
         lay.addStretch()
         if badge:
+            lay.addSpacing(6)
             row = QHBoxLayout()
             row.addWidget(set_role(QLabel(badge), "badge"))
             row.addStretch()
@@ -494,6 +535,20 @@ class ModeCard(QPushButton):
             child.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.toggled.connect(self._restyle)
         self._restyle(False)
+
+    MIN_HEIGHT = 176
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return max(self.MIN_HEIGHT, self.layout().totalHeightForWidth(width))
+
+    def sizeHint(self):
+        return QSize(180, self.heightForWidth(180))
+
+    def minimumSizeHint(self):
+        return QSize(150, self.MIN_HEIGHT)
 
     def _restyle(self, on):
         self.tile.setProperty("on", bool(on))
@@ -515,6 +570,24 @@ class FlowRow(QWidget):
         lay.setSpacing(14)
         for w in widgets:
             lay.addWidget(w, 1)
+
+
+def center_group_boxes(root):
+    """Centre every card's (QGroupBox's) contents vertically: when a card is taller
+    than its contents (a neighbour in the same row is taller), the spare room goes
+    above and below instead of all below."""
+    for box in root.findChildren(QGroupBox):
+        lay = box.layout()
+        if isinstance(lay, QFormLayout):
+            lay.setFormAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        elif isinstance(lay, QBoxLayout) and lay.direction() in (QBoxLayout.TopToBottom,
+                                                                QBoxLayout.BottomToTop):
+            # Drop the stretches at either end and centre by alignment instead: a
+            # stretch would make the card grow to fill the page.
+            for i in (lay.count() - 1, 0):
+                if lay.count() and lay.itemAt(i).spacerItem() is not None:
+                    lay.takeAt(i)
+            lay.setAlignment(Qt.AlignVCenter)
 
 
 def card_point(painter, pt, radius, selected=False):

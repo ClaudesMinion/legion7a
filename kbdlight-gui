@@ -15,7 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QFormLayout, QFrame, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
-    QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
+    QMessageBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 
@@ -71,6 +71,7 @@ class ProfileEditor(QWidget):
         light_box = QGroupBox("Lighting")
         lf = QVBoxLayout(light_box)
         lf.setSpacing(14)
+        lf.addStretch()  # stretch above and below: the contents sit centred in the card
         lf.addWidget(self.enabled)
         lf.addWidget(self.builtin)
         lf.addLayout(preset_row)
@@ -80,6 +81,7 @@ class ProfileEditor(QWidget):
         bri_box = QGroupBox("Brightness")
         bf = QVBoxLayout(bri_box)
         bf.setSpacing(10)
+        bf.addStretch()
         head = QHBoxLayout()
         head.addStretch()
         head.addWidget(self.bri_label)
@@ -104,6 +106,7 @@ class ProfileEditor(QWidget):
         layout.setSpacing(18)
         layout.addWidget(preview_box)
         layout.addLayout(cols)
+        layout.addStretch()  # cards keep their own height; spare room goes below them
 
         self.set_profile(profile)
         self.enabled.toggled.connect(self._changed)
@@ -168,10 +171,10 @@ class PowerPage(QWidget):
     """Power mode switch, via the same power-profiles service KDE uses."""
 
     DESCRIPTIONS = {
-        "power-saver": "Lowest power draw, quiet fans and the longest battery life.",
+        "power-saver": "Lowest power draw, quiet fans, longest battery life.",
         "balanced": "The firmware picks the limits for everyday work.",
-        "performance": "Higher limits for long loads, managed by the firmware.",
-        core.EXTREME: "Firmware max-power, with your own limits on top.",
+        "performance": "Higher limits for long loads, set by the firmware.",
+        core.EXTREME: "Firmware max-power, plus your own limits.",
         core.CUSTOM: "Your own fixed power limits and fan curve.",
     }
 
@@ -188,7 +191,7 @@ class PowerPage(QWidget):
         for mode in core.SPECIAL_MODES:  # Extreme, Custom
             if not core.special_supported(mode):
                 continue
-            b = ui.ModeCard(mode, core.TUNING_LABELS[mode], self.DESCRIPTIONS[mode], "AC ONLY")
+            b = ui.ModeCard(mode, core.TUNING_LABELS[mode], self.DESCRIPTIONS[mode], "180W ONLY")
             self.group.addButton(b)
             self.buttons[mode] = b
             b.clicked.connect(lambda _=False, m=mode: self._set_special(m))
@@ -197,6 +200,7 @@ class PowerPage(QWidget):
 
         # The power source isn't a choice here: it follows what's plugged in.
         self.source_pill = QLabel()
+        self.source_pill.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)  # not stretched across on AC
         self.source_pill.setStyleSheet("background:#161b27; border:1px solid #252d3e; border-radius:16px;"
                                        " padding:7px 14px; color:#e8ebf2;")
         self.battery_note = ui.set_role(QLabel(
@@ -256,6 +260,33 @@ class PowerPage(QWidget):
         cols.addWidget(active, 1)
         cols.addWidget(sync, 1)
 
+        # Battery charge mode: Standard / Rapid charge / Conservation (one at a time).
+        self.charge_box = QGroupBox("Battery charging")
+        cb = QVBoxLayout(self.charge_box)
+        cb.setSpacing(12)
+        crow = QHBoxLayout()
+        crow.setSpacing(8)
+        self.charge_group = QButtonGroup(self)
+        self.charge_buttons = {}
+        modes = core.charge_modes()
+        for m in (modes[0] if modes else ()):
+            b = QPushButton(core.CHARGE_LABELS[m])
+            b.setProperty("segment", True)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, m=m: self._set_charge(m))
+            self.charge_group.addButton(b)
+            self.charge_buttons[m] = b
+            crow.addWidget(b)
+        crow.addStretch()
+        self.battery_level = ui.set_role(QLabel(), "value")
+        crow.addWidget(self.battery_level)
+        cb.addLayout(crow)
+        self.charge_note = ui.set_role(QLabel(), "muted")
+        self.charge_note.setWordWrap(True)
+        cb.addWidget(self.charge_note)
+        self.charge_box.setVisible(bool(modes))
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
@@ -263,9 +294,11 @@ class PowerPage(QWidget):
         top.addWidget(self.source_pill)
         top.addSpacing(10)
         top.addWidget(self.battery_note, 1)
+        top.addStretch()  # keeps the pill on the left when the battery note is hidden
         layout.addLayout(top)
         layout.addWidget(ui.FlowRow(list(self.buttons.values())))
         layout.addLayout(cols)
+        layout.addWidget(self.charge_box)
         layout.addStretch()
 
         # Follow changes made elsewhere (KDE tray, plug/unplug) as they happen.
@@ -332,6 +365,32 @@ class PowerPage(QWidget):
         self._show(label, f"On {power}")
         self.extra.setText(f"tuned profile: {core.tuned_profile_for(mode)} · "
                            f"Lenovo firmware: {core.lenovo_profile()}")
+        self._refresh_charge()
+
+    def _refresh_charge(self, error=""):
+        modes = core.charge_modes()
+        if not modes:
+            return
+        current = modes[1]
+        for m, b in self.charge_buttons.items():
+            b.setChecked(m == current)
+            b.setEnabled(core.charge_writable())
+        bat = core.battery_status()
+        self.battery_level.setText(f"{bat[0]}% · {bat[1].lower()}" if bat else "")
+        note = core.CHARGE_NOTES.get(current, "")
+        if not core.charge_writable():
+            note += (" <b>Can't be changed yet:</b> the udev rule that allows it isn't installed "
+                     "(system-install.sh or the package).")
+        if error:
+            note = f"<b>Error:</b> {error}"
+        self.charge_note.setText(note)
+
+    def _set_charge(self, mode):
+        try:
+            core.set_charge_mode(mode)
+            self._refresh_charge()
+        except core.KbdLightError as e:
+            self._refresh_charge(str(e))
 
     def _show(self, title, line=""):
         self.details.setText(f"<span style='font-size:20pt; font-weight:700; color:white'>{title}</span>"
@@ -467,6 +526,38 @@ class ModeTuningEditor(QWidget):
             tnote.setWordWrap(True)
             tf.addRow(tnote)
 
+        # GPU: the graphics driver's performance level and clock range.
+        gpu = QGroupBox("GPU (Radeon graphics)")
+        gv = QVBoxLayout(gpu)
+        gf = QFormLayout()
+        gf.setVerticalSpacing(12)
+        gv.addLayout(gf)
+        self.gpu_level = ui.ComboBox()
+        for lv in core.GPU_LEVELS:
+            self.gpu_level.addItem(core.GPU_LEVEL_LABELS[lv], lv)
+        self.gpu_level.currentIndexChanged.connect(self._changed)
+        gf.addRow("Performance", self.gpu_level)
+
+        def gpu_spin():
+            w = _SliderSpin(*core.GPU_CLOCK_RANGE, " MHz", self._changed)
+            for x in (w.spin, w.slider):
+                x.setSingleStep(core.GPU_CLOCK_STEP)
+            w.slider.setPageStep(core.GPU_CLOCK_STEP * 4)
+            return w
+
+        self.gpu_min = gpu_spin()
+        self.gpu_max = gpu_spin()
+        self.gpu_min.spin.valueChanged.connect(lambda _v: self._gpu_ladder(self.gpu_min))
+        self.gpu_max.spin.valueChanged.connect(lambda _v: self._gpu_ladder(self.gpu_max))
+        gf.addRow("Lowest clock", self.gpu_min)
+        gf.addRow("Highest clock", self.gpu_max)
+        self.gpu_note = QLabel()
+        self.gpu_note.setWordWrap(True)
+        gv.addWidget(self.gpu_note)  # below the form: wrapped text gets its full height there
+        if not core.gpu_supported():
+            gpu.setEnabled(False)
+            gpu.setToolTip("No AMD graphics driver controls found")
+
         uv = QGroupBox("Undervolt")
         uf = QFormLayout(uv)
         self.undervolt_on = ui.ToggleSwitch("Undervolt this mode")
@@ -474,10 +565,27 @@ class ModeTuningEditor(QWidget):
         self.undervolt = _SliderSpin(core.UNDERVOLT_MIN, 0, "", self._changed)
         uf.addRow(self.undervolt_on)
         uf.addRow("Curve Optimizer, all cores", self.undervolt)
-        warn = QLabel("<i>Negative counts lower voltage. Go one or two steps at a time "
-                      "and test under load; too far can freeze or crash the laptop.</i>")
+        warn = QLabel("<i>Test under load, too far can freeze or crash. Save to apply at boot.</i>")
         warn.setWordWrap(True)
         uf.addRow(warn)
+        self.uv_saved_label = ui.set_role(QLabel(), "muted")
+        uf.addRow(self.uv_saved_label)
+        self.uv_save = QPushButton("Save")
+        self.uv_save.clicked.connect(lambda: self._on_uv_save and self._on_uv_save(self))
+        uv_row = QHBoxLayout()
+        uv_row.addStretch()
+        uv_row.addWidget(self.uv_save)
+        uv_row.addStretch()
+        uf.addRow(uv_row)
+        self._on_uv_save = None  # set by the Tuning page
+        self.on_uv_live = None   # set by the Tuning page: shows what the live test did
+        self.saved_uv = (False, 0)  # the undervolt kept for boot: (on, count)
+        # Changing the undervolt applies it live 2 s after the last change (a test, not
+        # saved). Only Save keeps it for boot, so a value that crashes isn't reapplied.
+        self._uv_timer = QTimer(self, singleShot=True, interval=2000)
+        self._uv_timer.timeout.connect(self._apply_uv_live)
+        self.undervolt_on.toggled.connect(lambda _on: self._schedule_uv())
+        self.undervolt.spin.valueChanged.connect(lambda _v: self._schedule_uv())
 
         clock = QGroupBox("CPU clock")
         cf = QFormLayout(clock)
@@ -502,11 +610,6 @@ class ModeTuningEditor(QWidget):
         self.max_clock = clock_spin()
         cf.addRow(self.max_clock_on)
         cf.addRow("Maximum clock", self.max_clock)
-        note = QLabel(f"<i>Unchecked limits use the full range, {core.CLOCK_MIN_MHZ}"
-                      f"–{core.CLOCK_MAX_MHZ} MHz. With boost off the CPU tops out at its "
-                      f"base clock, whatever the maximum says.</i>")
-        note.setWordWrap(True)
-        cf.addRow(note)
 
         reset = QPushButton("Reset to firmware defaults")
         reset.clicked.connect(self._reset)
@@ -519,6 +622,7 @@ class ModeTuningEditor(QWidget):
         left.addWidget(limits)
         if temp_box:
             left.addWidget(temp_box)
+        left.addWidget(gpu)
         left.addStretch()
         right = QVBoxLayout()
         right.setSpacing(18)
@@ -553,6 +657,10 @@ class ModeTuningEditor(QWidget):
         self.max_clock_on.setChecked(t["max_clock_enabled"])
         self.max_clock.setValue(t["max_clock"])
         self.boost.setChecked(t["boost"])
+        self.gpu_level.setCurrentIndex(core.GPU_LEVELS.index(t["gpu_level"]))
+        self.gpu_min.setValue(t["gpu_min_clock"])
+        self.gpu_max.setValue(t["gpu_max_clock"])
+        self.saved_uv = (t["undervolt_enabled"], t["undervolt"])
         self._loading = False
         self._refresh()
 
@@ -567,6 +675,9 @@ class ModeTuningEditor(QWidget):
         t["max_clock_enabled"] = self.max_clock_on.isChecked()
         t["max_clock"] = self.max_clock.value()
         t["boost"] = self.boost.isChecked()
+        t["gpu_level"] = self.gpu_level.currentData()
+        t["gpu_min_clock"] = self.gpu_min.value()
+        t["gpu_max_clock"] = self.gpu_max.value()
         return core.normalize_tuning(self.mode, t, self.source)
 
     def _refresh(self):
@@ -574,9 +685,69 @@ class ModeTuningEditor(QWidget):
         for w in self.limits.values():
             w.setEnabled(on)
         self.undervolt.setEnabled(self.undervolt_on.isChecked())
+        on, count = self.saved_uv
+        unsaved = self.undervolt_state() != self.saved_uv
+        if self.undervolt.slider.property("unsaved") != unsaved:
+            self.undervolt.slider.setProperty("unsaved", unsaved)  # grey until saved
+            ui.repolish(self.undervolt.slider)
+        self.uv_saved_label.setText(f"Saved for boot: <b>{count if on else 'off'}</b>"
+                                    + (f" · testing <b>{self.undervolt.value() if self.undervolt_on.isChecked() else 'off'}</b>"
+                                       if unsaved else ""))
         # The clock settings have their own switches, independent of the firmware override.
         self.min_clock.setEnabled(self.min_clock_on.isChecked())
         self.max_clock.setEnabled(self.max_clock_on.isChecked())
+        level = self.gpu_level.currentData()
+        for w in (self.gpu_min, self.gpu_max):
+            w.setEnabled(level == "range")
+        blocked = core.gpu_supported() and not core.gpu_writable()
+        self.gpu_note.setVisible(blocked)
+        self.gpu_note.setText("<i><b>Can't be applied yet:</b> the udev rule that allows it isn't "
+                              "installed (system-install.sh or the package).</i>" if blocked else "")
+
+    def _schedule_uv(self):
+        if not self._loading:
+            self._uv_timer.start()
+
+    def _in_use(self):
+        try:
+            return self.source == core.current_source() and self.mode == core.effective_mode()
+        except core.KbdLightError:
+            return False
+
+    def _apply_uv_live(self):
+        if not self._in_use():
+            msg = (f"Undervolt not applied: {core.TUNING_LABELS[self.mode]} isn't the mode in use. "
+                   "Save it to have it applied whenever that mode is selected.")
+        else:
+            on, count = self.undervolt_state()
+            try:
+                done = core.test_undervolt(count if on else 0)
+                msg = (f"Undervolt <b>{count if on else 'off'}</b> applied for testing. "
+                       "Save it in the Undervolt box to apply it at boot.") if done else ""
+            except (core.KbdLightError, OSError) as e:
+                msg = f"Undervolt failed: {e}"
+        if msg and self.on_uv_live:
+            self.on_uv_live(msg)
+
+    def undervolt_state(self):
+        return (self.undervolt_on.isChecked(), self.undervolt.value())
+
+    def set_undervolt_state(self, state):
+        self._loading = True
+        self.undervolt_on.setChecked(state[0])
+        self.undervolt.setValue(state[1])
+        self._loading = False
+        self._refresh()
+
+    def _gpu_ladder(self, edited):
+        # Keep lowest <= highest: the one just edited wins.
+        if self._loading:
+            return
+        lo, hi = self.gpu_min.value(), self.gpu_max.value()
+        if lo > hi:
+            self._loading = True
+            (self.gpu_max if edited is self.gpu_min else self.gpu_min).setValue(edited.value())
+            self._loading = False
 
     def _limit_changed(self, key):
         # The limit just edited wins: the others move so sustained <= slow <= fast.
@@ -602,9 +773,11 @@ class ModeTuningEditor(QWidget):
         d["undervolt_enabled"] = self.undervolt_on.isChecked()
         # Reset only covers the firmware limits and undervolt; keep the clock settings.
         t = self.tuning()
-        for k in ("min_clock_enabled", "min_clock", "max_clock_enabled", "max_clock", "boost"):
+        for k in ("min_clock_enabled", "min_clock", "max_clock_enabled", "max_clock", "boost",
+                  "gpu_level", "gpu_min_clock", "gpu_max_clock"):
             d[k] = t[k]
         self.set_tuning(d)
+        self._schedule_uv()
         self._on_change()
 
 
@@ -624,6 +797,8 @@ class TuningPage(QWidget):
                 if m in core.SPECIAL_MODES and not core.special_supported(m):
                     continue
                 ed = ModeTuningEditor(m, tuning[m], self._edited, src)
+                ed._on_uv_save = self._save_undervolt
+                ed.on_uv_live = self._show_status
                 self.editors[(src, m)] = ed
                 tabs.addTab(ed, core.TUNING_LABELS[m])
             tabs.currentChanged.connect(lambda _i: self.mode_changed())
@@ -728,13 +903,26 @@ class TuningPage(QWidget):
         self.status.setText(f"Current mode: <b>{mode}</b>. Limits in force now "
                             f"(sustained / slow / fast): <b>{lim}</b>, clock "
                             f"<b>{core.current_min_clock()}–{core.current_max_clock()} MHz</b>, boost "
-                            f"<b>{'on' if core.current_boost() else 'off'}</b>. {extra}")
+                            f"<b>{'on' if core.current_boost() else 'off'}</b>"
+                            + (f", GPU <b>{core.gpu_state()}</b> ({core.gpu_clock()} MHz now)"
+                               if core.gpu_supported() else "") + f". {extra}")
 
     def _save(self, apply_now=False):
+        # Everything is saved except the undervolt, which only the Undervolt box's own
+        # Save keeps: here it is applied for testing, so if it crashes the laptop the
+        # restart comes back on the last saved (safe) value.
+        tests = {key: ed.undervolt_state() for key, ed in self.editors.items()}
         for src in core.SOURCES:
-            core.save_tuning({m: ed.tuning() for (s, m), ed in self.editors.items() if s == src}, src)
+            tuning = {}
+            for (s, m), ed in self.editors.items():
+                if s == src:
+                    t = ed.tuning()
+                    t["undervolt_enabled"], t["undervolt"] = ed.saved_uv
+                    tuning[m] = t
+            core.save_tuning(tuning, src)
         for (src, m), ed in self.editors.items():  # show the normalized values
             ed.set_tuning(core.load_tuning(src)[m])
+            ed.set_undervolt_state(tests[(src, m)])
         self._dirty = False
         msg = "Saved."
         if not apply_now:
@@ -742,6 +930,7 @@ class TuningPage(QWidget):
             # off puts the firmware's limits back). Other modes apply when selected.
             try:
                 msg += " " + core.apply_tuning()
+                self._keep_live_undervolt()
             except (core.KbdLightError, OSError, ValueError) as e:
                 msg += f" Could not apply to the current mode: {e}"
         elif self._editor().source == core.current_source():
@@ -749,11 +938,40 @@ class TuningPage(QWidget):
             try:
                 if m == core.effective_mode():
                     msg += " Applied " + core.apply_tuning(m)
+                    self._keep_live_undervolt()
                 else:
                     return self._switch_to(m)
             except (core.KbdLightError, OSError, ValueError) as e:
                 msg += f" Failed: {e}"
         self._show_status(msg)
+
+    def _current_editor(self):
+        try:
+            return self.editors.get((core.current_source(), core.effective_mode()))
+        except core.KbdLightError:
+            return None
+
+    def _keep_live_undervolt(self):
+        """Applying the saved tuning sends the saved undervolt: put back the one being
+        tested, if any, so Save doesn't undo a test in progress."""
+        ed = self._current_editor()
+        if ed and ed.undervolt_state() != ed.saved_uv:
+            on, count = ed.undervolt_state()
+            core.test_undervolt(count if on else 0)
+
+    def _save_undervolt(self, ed):
+        """The Undervolt box's Save: keep this mode's undervolt for boot (and apply it
+        if the mode is in use)."""
+        tuning = core.load_tuning(ed.source)
+        tuning[ed.mode]["undervolt_enabled"], tuning[ed.mode]["undervolt"] = ed.undervolt_state()
+        core.save_tuning(tuning, ed.source)
+        saved = core.load_tuning(ed.source)[ed.mode]
+        ed.saved_uv = (saved["undervolt_enabled"], saved["undervolt"])
+        ed._refresh()
+        label = f"{core.TUNING_LABELS[ed.mode]} on {'AC' if ed.source == 'ac' else 'battery'}"
+        self._show_status(f"Undervolt for {label} saved: "
+                          f"<b>{saved['undervolt'] if saved['undervolt_enabled'] else 'off'}</b>. "
+                          "It's applied at boot and whenever this mode is selected.")
 
     def _switch_to(self, mode):
         # Switching the mode is enough: once the EC and power mode agree, the service
@@ -900,7 +1118,7 @@ class FanCurveEditor(QWidget):
         lo_t, hi_t = core.FAN_TEMP_RANGE
 
         note = QLabel(f"This only edits the fan in <b>{core.TUNING_LABELS[mode]}</b> mode. The other "
-                      "modes keep the firmware's own fan behaviour. The curve drives both fans.")
+                      "modes keep the firmware's own fan behaviour.")
         note.setWordWrap(True)
         self.enabled = ui.ToggleSwitch(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
         self.enabled.toggled.connect(self._changed)
@@ -939,13 +1157,13 @@ class FanCurveEditor(QWidget):
             self.temps.append(temp)
             self.rpms.append(rpm)
 
-        ramp_box = QGroupBox("Ramp speed")
-        rform = QFormLayout(ramp_box)
-        self.ramp = _SliderSpin(1, 100, "", self._changed)
-        self.ramp_label = QLabel()
-        self.ramp_label.setWordWrap(True)
-        rform.addRow(self.ramp)
-        rform.addRow(self.ramp_label)
+        smooth_box = QGroupBox("Temperature smoothing")
+        rform = QFormLayout(smooth_box)
+        self.smooth = _SliderSpin(*core.FAN_SMOOTH_RANGE, " s", self._changed)
+        self.smooth.slider.setPageStep(1)
+        self.smooth.slider.setTickPosition(QSlider.TicksBelow)
+        self.smooth.slider.setTickInterval(1)
+        rform.addRow(self.smooth)
 
         reset = QPushButton("Reset to default")
         reset.clicked.connect(lambda: (self.set_fan(core.normalize_fan(None)), self._changed()))
@@ -953,12 +1171,11 @@ class FanCurveEditor(QWidget):
         rrow.addStretch()
         rrow.addWidget(reset)
 
-        self.ramp_label.setProperty("role", "muted")
         rform.addRow(rrow)
         cols = QHBoxLayout()
         cols.setSpacing(18)
         cols.addWidget(points, 3)
-        cols.addWidget(ramp_box, 2)
+        cols.addWidget(smooth_box, 2)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
@@ -975,7 +1192,7 @@ class FanCurveEditor(QWidget):
         for i, (t, r) in enumerate(f["points"]):
             self.temps[i].setValue(t)
             self.rpms[i].setValue(r)
-        self.ramp.setValue(f["ramp"])
+        self.smooth.setValue(f["smooth"])
         self._loading = False
         self._refresh()
 
@@ -983,7 +1200,7 @@ class FanCurveEditor(QWidget):
         return [[self.temps[i].value(), self.rpms[i].value()] for i in range(core.FAN_POINTS)]
 
     def fan(self):
-        return {"enabled": self.enabled.isChecked(), "ramp": self.ramp.value(), "points": self._points()}
+        return {"enabled": self.enabled.isChecked(), "smooth": self.smooth.value(), "points": self._points()}
 
     def _set_points(self, pts):
         self._loading = True
@@ -1010,15 +1227,10 @@ class FanCurveEditor(QWidget):
 
     def _refresh(self):
         on = self.enabled.isChecked()
-        for w in (*self.temps, *self.rpms, self.ramp, self.graph):
+        for w in (*self.temps, *self.rpms, self.smooth, self.graph):
             w.setEnabled(on)
         self.graph.points = self._points()
         self.graph.update()
-        s = core.fan_ramp_seconds(self.ramp.value())
-        self.ramp_label.setText("1 = new speed sent at once; 100 = current speed to new "
-                                f"speed over {core.FAN_RAMP_MAX_S:g} s in equal steps. Now: "
-                                + ("<b>instant</b>" if s * 1000 < 2 * core.FAN_RAMP_STEP_MS
-                                   else f"<b>{s:.1f} s</b>"))
 
     def _changed(self, *_):
         if self._loading:
@@ -1095,6 +1307,100 @@ class FanPage(QWidget):
         self.refresh("Saved.")
 
 
+class SystemPage(QWidget):
+    """Firmware switches Linux can change (kept by the firmware across restarts),
+    and a way into the BIOS setup for the rest."""
+
+    NOTES = {
+        "fn_lock": "On: F1-F12 do their media and system functions without holding Fn. "
+                   "Off: they act as F-keys. Fn+Esc switches it too.",
+        "usb_charging": "Charges phones and other devices from the USB port while the laptop "
+                        "is off or asleep.",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.switches = {}
+        sw_box = QGroupBox("Keyboard and USB")
+        sl = QVBoxLayout(sw_box)
+        sl.setSpacing(8)
+        for name, label in core.IDEAPAD_SWITCHES.items():
+            if core.ideapad_switch(name) is None:
+                continue
+            t = ui.ToggleSwitch(label)
+            t.toggled.connect(lambda on, n=name: self._set(n, on))
+            note = ui.set_role(QLabel(self.NOTES[name]), "muted")
+            note.setWordWrap(True)
+            note.setContentsMargins(57, 0, 0, 8)  # under the switch's text
+            sl.addWidget(t)
+            sl.addWidget(note)
+            self.switches[name] = t
+        sl.addStretch()
+
+        bios = QGroupBox("BIOS setup")
+        bl = QVBoxLayout(bios)
+        bl.setSpacing(14)
+        text = ui.set_role(QLabel(
+            "The BIOS's own settings (graphics memory size, virtualization, Secure Boot, boot "
+            "options) can't be changed from Linux on this laptop. This restarts straight into "
+            "the BIOS setup, where you can change them."), "muted")
+        text.setWordWrap(True)
+        bl.addWidget(text)
+        self.bios_button = QPushButton("Restart into BIOS setup…")
+        self.bios_button.clicked.connect(self._bios)
+        self.bios_button.setEnabled(core.firmware_setup_supported())
+        if not self.bios_button.isEnabled():
+            self.bios_button.setToolTip("This system can't restart into the firmware setup")
+        brow = QHBoxLayout()
+        brow.addWidget(self.bios_button)
+        brow.addStretch()
+        bl.addLayout(brow)
+        bl.addStretch()
+
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        cols.addWidget(sw_box, 1)
+        cols.addWidget(bios, 1)
+        self.status = ui.set_role(QLabel(), "status")
+        self.status.setWordWrap(True)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(18)
+        layout.addLayout(cols)
+        layout.addWidget(self.status)
+        layout.addStretch()
+        self.refresh()
+
+    def refresh(self, msg=""):
+        for name, t in self.switches.items():
+            t.blockSignals(True)
+            t.setChecked(bool(core.ideapad_switch(name)))
+            t.blockSignals(False)
+            t.setEnabled(core.ideapad_writable(name))
+        if self.switches and not any(core.ideapad_writable(n) for n in self.switches):
+            msg = (msg + " " if msg else "") + ("<b>Can't be changed yet:</b> the udev rule that "
+                                                "allows it isn't installed (system-install.sh or the package).")
+        self.status.setText(msg or "Changes apply at once, and the firmware keeps them after a restart.")
+
+    def _set(self, name, on):
+        try:
+            core.set_ideapad_switch(name, on)
+            self.refresh(f"{core.IDEAPAD_SWITCHES[name]} turned <b>{'on' if on else 'off'}</b>.")
+        except core.KbdLightError as e:
+            self.refresh(f"<b>Error:</b> {e}")
+
+    def _bios(self):
+        answer = QMessageBox.question(
+            self, "Restart into BIOS setup",
+            "Restart now and open the BIOS setup? Save your work first: open apps will close.",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            core.reboot_to_firmware()
+        except core.KbdLightError as e:
+            self.refresh(f"<b>Error:</b> {e}")
+
+
 class KeyboardPage(QWidget):
     def __init__(self):
         super().__init__()
@@ -1139,9 +1445,9 @@ class KeyboardPage(QWidget):
         elif not core.DRY_RUN and not os.access(found[0], os.R_OK | os.W_OK):
             dev = f"No access to {found[0]}: install the udev rule (install.sh)."
         else:
-            dev = f"Keyboard: {found[0]}"
+            dev = f"Keyboard: <b>{found[0]}</b>."
         power = "AC" if core.on_ac_power() else "battery"
-        self.status.setText(f"{dev}   Power: {power}. {extra}")
+        self.status.setText(f"{dev}&nbsp;&nbsp; Power: <b>{power}</b>. {extra}")
 
     def _edited(self, editor):
         # Preview only the profile you're editing; the service re-applies the right one on power changes.
@@ -1189,10 +1495,11 @@ class Window(QWidget):
     PAGES = (
         ("power", "Power mode", "Pick how the laptop balances speed, heat and battery."),
         ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
-        ("fan", "Fan Control", "One curve from CPU temperature to fan speed. It drives both fans in Custom mode."),
+        ("fan", "Fan Control", "One curve from CPU temperature to fan speed, used in Custom mode."),
         ("keyboard", "Keyboard", "Backlight colour and brightness. AC and battery have their own profiles, switched automatically."),
+        ("system", "System", "Firmware settings Linux can change, kept after a restart, and the way into the BIOS setup."),
     )
-    ICONS = {"power": "power", "tuning": "tuning", "fan": "fan", "keyboard": "keyboard"}
+    ICONS = {"power": "power", "tuning": "tuning", "fan": "fan", "keyboard": "keyboard", "system": "system"}
 
     def __init__(self):
         super().__init__()
@@ -1201,9 +1508,11 @@ class Window(QWidget):
         self.tuning = TuningPage()
         self.keyboard = KeyboardPage()
         self.fan = FanPage()
+        self.system = SystemPage()
         self.power.on_refresh = self._mode_changed
         self.power.on_tune = self._open_tuning
-        widgets = {"power": self.power, "tuning": self.tuning, "fan": self.fan, "keyboard": self.keyboard}
+        widgets = {"power": self.power, "tuning": self.tuning, "fan": self.fan, "keyboard": self.keyboard,
+                   "system": self.system}
 
         # Sidebar: icon and name, the four sections, and what's running now.
         side = QFrame()
@@ -1276,6 +1585,7 @@ class Window(QWidget):
         outer.setSpacing(0)
         outer.addWidget(side)
         outer.addLayout(main, 1)
+        ui.center_group_boxes(self)  # every card's contents sit centred vertically
         self._update_status()
 
     @staticmethod
@@ -1295,6 +1605,16 @@ class Window(QWidget):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(body)
         return scroll
+
+    DEFAULT_SIZE = (1180, 1125)  # every page fits without scrolling (checked on the 83V9 at 130%)
+
+    def fit_to_content(self):
+        """Open at the default size, made smaller only if the screen can't hold it
+        (then pages scroll as needed)."""
+        avail = self.screen().availableGeometry()
+        title_bar = 28  # KDE's title bar; the frame isn't known before the window is shown
+        w, h = self.DEFAULT_SIZE
+        self.resize(min(w, avail.width()), max(self.minimumHeight(), min(h, avail.height() - title_bar)))
 
     def _mode_changed(self):
         self.tuning.mode_changed()
@@ -1317,6 +1637,7 @@ class Window(QWidget):
         if ev.type() == QEvent.ActivationChange and self.isActiveWindow():
             self.power.refresh()
             self.fan.refresh()
+            self.system.refresh()
         super().changeEvent(ev)
 
     def closeEvent(self, ev):
@@ -1337,7 +1658,7 @@ def main():
     ui.apply_theme(app)
     w = Window()
     w.setMinimumSize(900, 640)
-    w.resize(1180, 840)
+    w.fit_to_content()  # the default size, or smaller if the screen is too small
     w.show()
     return app.exec()
 

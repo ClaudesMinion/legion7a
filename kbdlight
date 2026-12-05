@@ -10,14 +10,17 @@
   kbdlight tune                    show per-mode tuning for AC and battery
   kbdlight tune set MODE [--ac|--battery] [--on|--off] [--sustained W] [--slow W] [--fast W] [--undervolt N | --no-undervolt]
                     [--min-clock MHZ | --no-min-clock] [--max-clock MHZ | --no-max-clock]
-                    [--boost | --no-boost]
+                    [--boost | --no-boost] [--gpu auto|low|high | --gpu-range MIN MAX]
                     (default: the current power source; battery has power-saver and balanced only)
   kbdlight tune apply [MODE]       apply tuning now (default: current mode, current power source)
   kbdlight tune verify [STEPS]     measure that a CO offset really lowers core voltage (default -10)
   kbdlight fan                     show the Custom mode fan curve and the fan now
-  kbdlight fan set [--on|--off] [--ramp 1-100] [--point N TEMP RPM]...
+  kbdlight fan set [--on|--off] [--smooth 1-10] [--point N TEMP RPM]...
                                    edit the Custom mode fan curve (points 1-4)
   kbdlight power [MODE]            show or set power mode (power-saver|balanced|performance|extreme|custom)
+  kbdlight charge [MODE]           show or set the battery charge mode (standard|rapid|conservation)
+  kbdlight system [--fn-lock on|off] [--usb-charging on|off]
+                                   show or set Fn lock and Always-on USB
 """
 import argparse
 import os
@@ -70,6 +73,11 @@ def main():
     bo = ts.add_mutually_exclusive_group()
     bo.add_argument("--boost", dest="boost", action="store_const", const=True)
     bo.add_argument("--no-boost", dest="boost", action="store_const", const=False)
+    gp = ts.add_mutually_exclusive_group()
+    gp.add_argument("--gpu", choices=[lv for lv in core.GPU_LEVELS if lv != "range"],
+                    help="GPU performance level")
+    gp.add_argument("--gpu-range", type=int, nargs=2, metavar=("MIN", "MAX"),
+                    help=f"GPU clock range in MHz ({core.GPU_CLOCK_RANGE[0]}-{core.GPU_CLOCK_RANGE[1]})")
     tw = tsub.add_parser("sweep", help="switch through each mode and check what stays in force")
     tw.add_argument("modes", nargs="*", metavar="MODE", help="power-saver, balanced, performance, extreme (default: all)")
     tw.add_argument("--load", action="store_true", help="keep all cores busy while measuring")
@@ -84,8 +92,15 @@ def main():
     fg = fs.add_mutually_exclusive_group()
     fg.add_argument("--on", dest="enabled", action="store_const", const=True)
     fg.add_argument("--off", dest="enabled", action="store_const", const=False)
-    fs.add_argument("--ramp", type=int, help="1 = instant ... 100 = over 8 s")
+    fs.add_argument("--smooth", type=int, metavar="S",
+                    help="seconds of temperature readings the curve averages (1-10; 1 = latest only)")
     fs.add_argument("--point", nargs=3, type=int, action="append", metavar=("N", "TEMP", "RPM"))
+
+    ch = sub.add_parser("charge", help="show or set the battery charge mode")
+    ch.add_argument("mode", nargs="?", choices=["standard", "rapid", "conservation"])
+    sy = sub.add_parser("system", help="show or set Fn lock and Always-on USB")
+    sy.add_argument("--fn-lock", choices=["on", "off"])
+    sy.add_argument("--usb-charging", choices=["on", "off"])
 
     p = sub.add_parser("profile", help="edit a saved profile")
     p.add_argument("name", choices=["ac", "battery"])
@@ -156,6 +171,11 @@ def main():
                     t["max_clock_enabled"] = False
                 if args.boost is not None:
                     t["boost"] = args.boost
+                if args.gpu:
+                    t["gpu_level"] = args.gpu
+                if args.gpu_range:
+                    t["gpu_level"] = "range"
+                    t["gpu_min_clock"], t["gpu_max_clock"] = args.gpu_range
                 core.save_tuning(tuning, src)
             elif args.tcmd == "sweep":
                 import tune_sweep
@@ -179,6 +199,8 @@ def main():
                     clk = (f"min {t['min_clock'] if t['min_clock_enabled'] else 'off'}"
                            f"  max {t['max_clock'] if t['max_clock_enabled'] else 'off'}"
                            f"  boost {'on' if t['boost'] else 'off'}")
+                    clk += "  gpu " + (f"{t['gpu_min_clock']}-{t['gpu_max_clock']}" if t["gpu_level"] == "range"
+                                       else t["gpu_level"])
                     if m == core.CUSTOM:
                         clk += f"  temp {t['temp_limit']} C"
                     print(f"  {core.TUNING_LABELS[m]:12} {state} {t['sustained']}/{t['slow']}/{t['fast']} W"
@@ -186,7 +208,8 @@ def main():
             live = core.live_limits()
             if live:
                 print(f"Limits in force now: {live[0]}/{live[1]}/{live[2]} W, clock {core.current_min_clock()}-{core.current_max_clock()} MHz, "
-                      f"boost {'on' if core.current_boost() else 'off'}")
+                      f"boost {'on' if core.current_boost() else 'off'}"
+                      + (f", GPU {core.gpu_state()} ({core.gpu_clock()} MHz now)" if core.gpu_supported() else ""))
         elif args.cmd == "fan":
             if not core.fan_supported():
                 raise core.KbdLightError("no Lenovo fan control found")
@@ -194,8 +217,8 @@ def main():
             if args.fan_cmd == "set":
                 if args.enabled is not None:
                     f["enabled"] = args.enabled
-                if args.ramp is not None:
-                    f["ramp"] = args.ramp
+                if args.smooth is not None:
+                    f["smooth"] = args.smooth
                 for n, temp, rpm in args.point or []:
                     if not 1 <= n <= core.FAN_POINTS:
                         raise ValueError(f"point must be 1-{core.FAN_POINTS}")
@@ -205,15 +228,13 @@ def main():
                 core.save_fan(f)
                 core.notify_service_fan()
                 f = core.load_fan()
-            s = core.fan_ramp_seconds(f["ramp"])
-            print(f"Custom mode fan curve: {'on' if f['enabled'] else 'off'}, ramp {f['ramp']} "
-                  f"({'instant' if s < 0.5 else f'{s:.1f} s'})")
+            print(f"Custom mode fan curve: {'on' if f['enabled'] else 'off'}, "
+                  f"temperature averaged over {f['smooth']} s")
             for i, (temp, rpm) in enumerate(f["points"], 1):
                 print(f"  point {i}: {temp:3} °C -> {rpm} RPM")
             target = core.fan_target()
             print(f"Now: CPU {core.cpu_temp():.0f} °C, fans {core.fan_speed()} RPM "
-                  f"({f'curve, target {target} RPM' if target else 'firmware control'}); "
-                  f"one target drives both fans")
+                  f"({f'curve, target {target} RPM' if target else 'firmware control'})")
             if not core.fan_writable():
                 print("Note: fan1_target isn't writable yet; install 72-legion7a-custom.rules")
         elif args.cmd == "power":
@@ -223,6 +244,25 @@ def main():
             shown = core.effective_mode()
             print(f"Power mode: {shown} (powerprofilesctl: {mode}, tuned: {core.tuned_profile_for(mode)}, "
                   f"Lenovo firmware: {core.lenovo_profile()})")
+        elif args.cmd == "charge":
+            names = {"standard": "Standard", "rapid": "Fast", "conservation": "Long_Life"}
+            if args.mode:
+                core.set_charge_mode(names[args.mode])
+            modes = core.charge_modes()
+            if not modes:
+                raise core.KbdLightError("this battery has no charge mode setting")
+            bat = core.battery_status()
+            print(f"Battery charging: {core.CHARGE_LABELS.get(modes[1], modes[1])}"
+                  + (f" (battery {bat[0]}%, {bat[1].lower()})" if bat else ""))
+            if not core.charge_writable():
+                print("Note: the charge mode isn't writable yet; install 72-legion7a-custom.rules")
+        elif args.cmd == "system":
+            for name, value in (("fn_lock", args.fn_lock), ("usb_charging", args.usb_charging)):
+                if value:
+                    core.set_ideapad_switch(name, value == "on")
+            for name, label in core.IDEAPAD_SWITCHES.items():
+                state = core.ideapad_switch(name)
+                print(f"{label}: {'not available' if state is None else ('on' if state else 'off')}")
         elif args.cmd == "status":
             ok = "supported" if core.model_supported() else f"NOT SUPPORTED (made for the {core.SUPPORTED_MODEL})"
             print(f"Laptop: {core.machine_model()}: {ok}")
