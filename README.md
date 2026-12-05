@@ -131,6 +131,7 @@ systemctl --user restart kbdlightd
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles and tuning, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
+| `legion7a_ui.py` | The window's look: dark theme, icons and custom widgets |
 | `co_verify.py`, `tune_sweep.py` | `kbdlight tune verify` (undervolt check) and `kbdlight tune sweep` |
 | `70-kbdlight.rules` | Keyboard access for the logged-in user |
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |

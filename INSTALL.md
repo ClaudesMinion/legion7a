@@ -73,7 +73,7 @@ sudo zypper install git python3-PySide6 python3-dbus-python python3-gobject pyth
 
 ```sh
 sudo add-apt-repository universe
-sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-dbus python3-gi \
+sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-pyside6.qtsvg python3-dbus python3-gi \
     python3-pyudev tuned tuned-ppd linux-tools-common linux-tools-$(uname -r) \
     cmake build-essential libpci-dev dkms linux-headers-$(uname -r)
 ```
@@ -81,7 +81,7 @@ sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-db
 ### Debian testing / unstable
 
 ```sh
-sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-dbus python3-gi \
+sudo apt install git python3-pyside6.qtwidgets python3-pyside6.qtdbus python3-pyside6.qtsvg python3-dbus python3-gi \
     python3-pyudev tuned tuned-ppd linux-cpupower \
     cmake build-essential libpci-dev dkms linux-headers-$(uname -r)
 ```
