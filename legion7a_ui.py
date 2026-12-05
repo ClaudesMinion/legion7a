@@ -192,7 +192,7 @@ QTabBar::tab {{
     border: 1px solid {CARD_BORDER};
     border-radius: 12px;
     padding: 9px 18px;
-    margin: 0px 8px 14px 0px;
+    margin: 1px 7px 13px 1px;  /* 1 px top/left so the rounded border isn't clipped */
 }}
 QTabBar::tab:hover {{ border-color: #3a4560; }}
 QTabBar::tab:selected {{ background: #1d2240; color: white; border: 1px solid {VIOLET}; font-weight: 600; }}
@@ -403,11 +403,6 @@ class LevelBars(QWidget):
             else:
                 p.setBrush(QColor(CARD_BORDER))
             p.drawRoundedRect(r, 7, 7)
-        if self.hasFocus():
-            p.setOpacity(1)
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(CYAN), 2))
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
 
     def mousePressEvent(self, ev):
         x = ev.position().x()
