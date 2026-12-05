@@ -572,13 +572,11 @@ class ModeTuningEditor(QWidget):
         warn.setWordWrap(True)
         uf.addRow(warn)
         self.uv_saved_label = ui.set_role(QLabel(), "muted")
-        uf.addRow(self.uv_saved_label)
         self.uv_save = QPushButton("Save")
         self.uv_save.clicked.connect(lambda: self._on_uv_save and self._on_uv_save(self))
-        uv_row = QHBoxLayout()
-        uv_row.addStretch()
+        uv_row = QHBoxLayout()  # what's saved, with Save beside it on the right
+        uv_row.addWidget(self.uv_saved_label, 1)
         uv_row.addWidget(self.uv_save)
-        uv_row.addStretch()
         uf.addRow(uv_row)
         self._on_uv_save = None  # set by the Tuning page
         self.on_uv_live = None   # set by the Tuning page: shows what the live test did
@@ -614,12 +612,6 @@ class ModeTuningEditor(QWidget):
         cf.addRow(self.max_clock_on)
         cf.addRow("Maximum clock", self.max_clock)
 
-        reset = QPushButton("Reset to firmware defaults")
-        reset.clicked.connect(self._reset)
-        reset_row = QHBoxLayout()
-        reset_row.addStretch()
-        reset_row.addWidget(reset)
-
         left = QVBoxLayout()
         left.setSpacing(18)
         left.addWidget(limits)
@@ -642,7 +634,6 @@ class ModeTuningEditor(QWidget):
         layout.setSpacing(16)
         layout.addWidget(self.enabled)
         layout.addLayout(cols)
-        layout.addLayout(reset_row)
         layout.addStretch()
         self.set_tuning(tuning)
 
@@ -770,7 +761,8 @@ class ModeTuningEditor(QWidget):
         self._refresh()
         self._on_change()
 
-    def _reset(self):
+    def reset(self):
+        """Put this mode's settings back to the firmware defaults (not saved yet)."""
         d = core.normalize_tuning(self.mode, core.default_tuning(self.mode), self.source)
         d["enabled"] = self.enabled.isChecked()
         d["undervolt_enabled"] = self.undervolt_on.isChecked()
@@ -818,15 +810,26 @@ class TuningPage(QWidget):
         self._proc = None
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(lambda: self._show_status())
+        reset = QPushButton("Reset to firmware defaults")
+        reset.setToolTip("Put the mode shown above back to its firmware defaults (Save to keep it)")
+        reset.clicked.connect(lambda: self._editor().reset())
+        # Refresh on the left, Reset in the middle, Save and apply on the right: the two
+        # side groups get equal stretch so Reset sits in the centre.
+        left, right = QHBoxLayout(), QHBoxLayout()
+        left.addWidget(refresh)
+        left.addStretch()
+        right.addStretch()
+        right.addWidget(save)
+        right.addWidget(self.apply)
         buttons = QHBoxLayout()
-        buttons.addWidget(refresh)
-        buttons.addStretch()
-        buttons.addWidget(save)
-        buttons.addWidget(self.apply)
+        buttons.addLayout(left, 1)
+        buttons.addWidget(reset)
+        buttons.addLayout(right, 1)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.sources)
-        layout.addWidget(self.status)
+        layout.addWidget(self.status)  # right under the cards
+        layout.addStretch(1)           # spare height goes here, above the buttons
         layout.addLayout(buttons)
 
         # Open on what's in use now.
@@ -1609,7 +1612,7 @@ class Window(QWidget):
         scroll.setWidget(body)
         return scroll
 
-    DEFAULT_SIZE = (1180, 1125)  # every page fits without scrolling (checked on the 83V9 at 130%)
+    DEFAULT_SIZE = (1180, 1090)  # every page fits without scrolling (checked on the 83V9 at 130%)
 
     def fit_to_content(self):
         """Open at the default size, made smaller only if the screen can't hold it
