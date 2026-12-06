@@ -26,6 +26,11 @@ is the one timer it keeps; it runs only while Custom mode is active, and the
 fan goes back to firmware control whenever it stops (leaving Custom, suspend,
 service stop, errors).
 
+Display: a few seconds after a plug / unplug, and 10 s after start-up, it applies
+that power source's display settings (refresh rate, adaptive sync, HDR, backlight
+power saving) and scheduler mode; at start-up also KDE's brightness for it, which
+KDE's own write at login can lose. SIGUSR2 (the app saved them) applies them now.
+
 It also makes Fn+Q switch the system power mode: Fn+Q changes the Lenovo firmware
 profile, the kernel notifies the sysfs file, and we set the matching
 power-profiles mode (which tuned then applies).
@@ -290,10 +295,13 @@ def main():
 
     tune_ref = {"fn": lambda force=False: None}
 
+    display_ref = {"fn": lambda delay_ms, brightness=False, profile=False: None}
+
     def on_upower(interface, changed, invalidated):
         if interface == "org.freedesktop.UPower" and "OnBattery" in changed:
             schedule("battery" if changed["OnBattery"] else "AC power", 500)
             tune_ref["fn"]()  # switch to the other source's tuning (3 s after it settles)
+            display_ref["fn"](core.DISPLAY_SWITCH_DELAY_MS)
 
     bus.add_signal_receiver(
         on_upower,
@@ -455,6 +463,37 @@ def main():
         return False
 
     tune_ref["fn"] = tune
+
+    display_for = {"timer": None, "brightness": False, "profile": False}
+
+    def display(delay_ms, brightness=False, profile=False):
+        """Apply the power source's display settings once, `delay_ms` after the last call."""
+        display_for["brightness"] = display_for["brightness"] or brightness
+        display_for["profile"] = display_for["profile"] or profile
+        if display_for["timer"] is not None:
+            GLib.source_remove(display_for["timer"])
+        display_for["timer"] = GLib.timeout_add(delay_ms, display_now)
+
+    def display_now():
+        display_for["timer"] = None
+        b, pr = display_for["brightness"], display_for["profile"]
+        display_for["brightness"] = display_for["profile"] = False
+        try:
+            msg = core.apply_display(brightness=b, profile=pr)
+            if not msg.endswith("already in force"):
+                log(msg)
+        except (core.KbdLightError, OSError) as e:
+            log(f"display failed: {e}")
+        return False
+
+    display_ref["fn"] = display
+
+    def display_reload():
+        # The app saved display settings (SIGUSR2): apply them now, brightness and profile too.
+        display(500, brightness=True, profile=True)
+        return True
+
+    signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, display_reload)
     loop = GLib.MainLoop()
     sync_ec = watch_fn_q(GLib, lambda: last_mode["value"], osd_extreme, tune)
     sync_ec_ref["fn"] = sync_ec
@@ -472,6 +511,7 @@ def main():
         log(f"start-up firmware sync failed: {e}")
     core.forget_undervolt()  # a service restart doesn't know what was sent before
     tune(force=True)
+    display(core.DISPLAY_START_DELAY_MS, brightness=True)
 
     apply("start")
     log("kbdlightd running")

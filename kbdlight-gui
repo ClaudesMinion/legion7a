@@ -13,7 +13,7 @@ from PySide6.QtCore import (  # noqa: E402
 from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
 from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QFormLayout, QFrame, QGroupBox,
+    QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QMessageBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -499,8 +499,7 @@ class ModeTuningEditor(QWidget):
             lf.addRow(core.LIMIT_LABELS[k], w)
         s, sl, f = core.FIRMWARE_LIMITS[mode]
         if mode in core.LIMITS_LOCKED:
-            note = ("The firmware sets these itself and pulls higher values back. "
-                    "Use Custom mode for fixed limits.")
+            note = "Use Custom mode for fixed limits."
         elif mode == core.CUSTOM:
             note = ("Custom mode's limits are set through Lenovo's own firmware settings "
                     "and hold under load.")
@@ -520,10 +519,14 @@ class ModeTuningEditor(QWidget):
         self.temp = None
         temp_box = None
         if mode == core.CUSTOM:
-            temp_box = QGroupBox("CPU temperature limit")
+            # A slim card: the name sits on the slider's row instead of as a title above it.
+            temp_box = QGroupBox()
+            temp_box.setProperty("compact", True)
             tf = QFormLayout(temp_box)
             self.temp = _SliderSpin(*core.TEMP_RANGE, " °C", self._changed)
-            tf.addRow("Limit", self.temp)
+            name = QLabel("CPU temperature limit")
+            name.setProperty("role", "cardtitle")
+            tf.addRow(name, self.temp)
 
         # GPU: the graphics driver's performance level and clock range.
         gpu = QGroupBox("GPU (Radeon graphics)")
@@ -564,7 +567,7 @@ class ModeTuningEditor(QWidget):
         self.undervolt = _SliderSpin(core.UNDERVOLT_MIN, 0, "", self._changed)
         uf.addRow(self.undervolt_on)
         uf.addRow("Curve Optimizer, all cores", self.undervolt)
-        warn = QLabel("<i>Test under load, too far can freeze or crash. Save to apply at boot.</i>")
+        warn = QLabel("<i>Save to apply at boot.</i>")
         warn.setWordWrap(True)
         uf.addRow(warn)
         self.uv_saved_label = ui.set_role(QLabel(), "muted")
@@ -608,29 +611,25 @@ class ModeTuningEditor(QWidget):
         cf.addRow(self.max_clock_on)
         cf.addRow("Maximum clock", self.max_clock)
 
-        left = QVBoxLayout()
-        left.setSpacing(18)
-        left.addWidget(limits)
+        # The four cards in an even 2 x 2 grid (equal stretch: equal sizes), Custom's
+        # temperature limit across the bottom.
+        grid = QGridLayout()
+        grid.setSpacing(18)
+        grid.addWidget(limits, 0, 0)
+        grid.addWidget(uv, 0, 1)
+        grid.addWidget(gpu, 1, 0)
+        grid.addWidget(clock, 1, 1)
+        for i in (0, 1):
+            grid.setRowStretch(i, 1)
+            grid.setColumnStretch(i, 1)
         if temp_box:
-            left.addWidget(temp_box)
-        left.addWidget(gpu)
-        left.addStretch()
-        right = QVBoxLayout()
-        right.setSpacing(18)
-        right.addWidget(uv)
-        right.addWidget(clock)
-        right.addStretch()
-        cols = QHBoxLayout()
-        cols.setSpacing(18)
-        cols.addLayout(left, 1)
-        cols.addLayout(right, 1)
+            grid.addWidget(temp_box, 2, 0, 1, 2)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(16)
         layout.addWidget(self.enabled)
-        layout.addLayout(cols)
-        layout.addStretch()
+        layout.addLayout(grid, 1)
         self.set_tuning(tuning)
 
     def set_tuning(self, t):
@@ -809,18 +808,12 @@ class TuningPage(QWidget):
         reset = QPushButton("Reset to firmware defaults")
         reset.setToolTip("Put the mode shown above back to its firmware defaults (Save to keep it)")
         reset.clicked.connect(lambda: self._editor().reset())
-        # Refresh on the left, Reset in the middle, Save and apply on the right: the two
-        # side groups get equal stretch so Reset sits in the centre.
-        left, right = QHBoxLayout(), QHBoxLayout()
-        left.addWidget(refresh)
-        left.addStretch()
-        right.addStretch()
-        right.addWidget(save)
-        right.addWidget(self.apply)
+        # Evenly spaced across the page: equal stretch in every gap.
         buttons = QHBoxLayout()
-        buttons.addLayout(left, 1)
-        buttons.addWidget(reset)
-        buttons.addLayout(right, 1)
+        for i, b in enumerate((refresh, reset, save, self.apply)):
+            if i:
+                buttons.addStretch(1)
+            buttons.addWidget(b)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.sources)
@@ -1172,7 +1165,8 @@ class FanCurveEditor(QWidget):
         rrow = QHBoxLayout()
         rrow.addStretch()
         rrow.addWidget(reset)
-
+        rrow.addStretch()
+        rform.setVerticalSpacing(36)  # room between the slider and the button
         rform.addRow(rrow)
         cols = QHBoxLayout()
         cols.setSpacing(18)
@@ -1247,13 +1241,13 @@ class FanPage(QWidget):
     def __init__(self):
         super().__init__()
         self._dirty = False
-        self.tabs = QTabWidget()
-        self.editors = {}
-        for m in core.FAN_MODES:
-            ed = FanCurveEditor(m, core.load_fan(m), self._edited)
-            self.editors[m] = ed
-            self.tabs.addTab(ed, core.TUNING_LABELS[m])
-        self.tabs.tabBar().setVisible(self.tabs.count() > 1)  # just Custom today: no tab needed
+        self.editors = {m: FanCurveEditor(m, core.load_fan(m), self._edited) for m in core.FAN_MODES}
+        if len(self.editors) > 1:
+            body = QTabWidget()
+            for m, ed in self.editors.items():
+                body.addTab(ed, core.TUNING_LABELS[m])
+        else:  # just Custom today: its editor alone (a hidden tab bar still takes height)
+            body = next(iter(self.editors.values()))
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
         refresh = QPushButton("Refresh")
@@ -1266,7 +1260,7 @@ class FanPage(QWidget):
         buttons.addStretch()
         buttons.addWidget(save)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.tabs)
+        layout.addWidget(body)
         layout.addWidget(self.status)
         layout.addLayout(buttons)
         if not core.fan_supported():
@@ -1318,12 +1312,13 @@ class SystemPage(QWidget):
                    "Off: they act as F-keys. Fn+Esc switches it too.",
         "usb_charging": "Charges phones and other devices from the USB port while the laptop "
                         "is off or asleep.",
+        "camera_power": "Off cuts the webcam's power in the firmware, so no app can use it.",
     }
 
     def __init__(self):
         super().__init__()
         self.switches = {}
-        sw_box = QGroupBox("Keyboard and USB")
+        sw_box = QGroupBox("Keyboard, USB and camera")
         sl = QVBoxLayout(sw_box)
         sl.setSpacing(8)
         for name, label in core.IDEAPAD_SWITCHES.items():
@@ -1359,20 +1354,86 @@ class SystemPage(QWidget):
         bl.addLayout(brow)
         bl.addStretch()
 
-        cols = QHBoxLayout()
-        cols.setSpacing(18)
-        cols.addWidget(sw_box, 1)
-        cols.addWidget(bios, 1)
+        # CPU scheduler (sched_ext) per power source, switched with the display settings.
+        sched = QGroupBox("CPU scheduler")
+        sg = QGridLayout(sched)
+        sg.setHorizontalSpacing(14)
+        sg.setVerticalSpacing(10)
+        keep = "Don't change"
+        schedulers = core.scx_schedulers()
+        sg.addWidget(QLabel("Scheduler"), 0, 1)
+        sg.addWidget(QLabel("Mode"), 0, 2)
+        self.sched = {}
+        for row, src in enumerate(core.SOURCES, 1):
+            sc = _combo([(keep, None)] + [(n.capitalize(), n) for n in schedulers],
+                        lambda s=src: self._sched_changed(s))
+            mc = _combo([(keep, None)] + [(core.SCX_LABELS[m], m) for m in core.SCX_MODES],
+                        lambda s=src: self._sched_changed(s))
+            sg.addWidget(QLabel("On AC power" if src == "ac" else "On battery"), row, 0)
+            sg.addWidget(sc, row, 1)
+            sg.addWidget(mc, row, 2)
+            self.sched[src] = (sc, mc)
+        sg.setColumnStretch(1, 1)
+        sg.setColumnStretch(2, 1)
+        sched.setEnabled(bool(schedulers))
+        if not schedulers:
+            sched.setToolTip("scxctl (sched_ext schedulers) isn't installed")
+
+        # Read-only facts: battery wear and firmware versions.
+        health = QGroupBox("Battery health")
+        hf = QFormLayout(health)
+        self.health = {k: QLabel() for k in ("cycles", "capacity", "battery")}
+        hf.addRow("Charge cycles", self.health["cycles"])
+        hf.addRow("Capacity", self.health["capacity"])
+        hf.addRow("Battery", self.health["battery"])
+        about = QGroupBox("This laptop")
+        af = QFormLayout(about)
+        fw = core.firmware_info()
+        model = " ".join(x for x in (fw["model"], f"({fw['machine']})" if fw["machine"] else "") if x)
+        bios_text = " ".join(x for x in (fw["bios"], f"({fw['bios_release']})" if fw["bios_release"] else "",
+                                         fw["bios_date"]) if x)
+        for label, text in (("Model", model), ("BIOS", bios_text), ("EC firmware", fw["ec"])):
+            v = QLabel(f"<b>{text or 'unknown'}</b>")
+            v.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            af.addRow(label, v)
+
+        grid = QGridLayout()
+        grid.setSpacing(18)
+        grid.addWidget(health, 0, 0)  # the read-only facts first, the settings below
+        grid.addWidget(about, 0, 1)
+        grid.addWidget(sw_box, 1, 0)
+        grid.addWidget(bios, 1, 1)
+        grid.addWidget(sched, 2, 0, 1, 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.setSpacing(18)
-        layout.addLayout(cols)
+        layout.addLayout(grid)
         layout.addWidget(self.status)
         layout.addStretch()
         self.refresh()
 
     def refresh(self, msg=""):
+        h = core.battery_health()
+        if h:
+            self.health["cycles"].setText(f"<b>{h['cycles'] if h['cycles'] is not None else 'unknown'}</b>")
+            if h["full"] is not None:
+                pct = round(100 * h["full"] / h["design"])
+                self.health["capacity"].setText(f"<b>{pct}%</b> of new ({h['full']:.1f} of {h['design']:.1f} {h['unit']})")
+            else:
+                self.health["capacity"].setText("<b>unknown</b>")
+            self.health["battery"].setText(f"<b>{h['maker'] or 'unknown'}</b>"
+                                           + (f", {h['technology']}" if h["technology"] else ""))
+        for src, (sc, mc) in self.sched.items():
+            d = core.load_display(src)
+            for c, v in ((sc, d["scx_sched"]), (mc, d["scx_mode"])):
+                c.blockSignals(True)
+                if v is not None and c.findData(v) < 0:
+                    c.addItem(str(v).capitalize(), v)  # saved, not offered now
+                _combo_set(c, v)
+                c.blockSignals(False)
         for name, t in self.switches.items():
             t.blockSignals(True)
             t.setChecked(bool(core.ideapad_switch(name)))
@@ -1381,7 +1442,27 @@ class SystemPage(QWidget):
         if self.switches and not any(core.ideapad_writable(n) for n in self.switches):
             msg = (msg + " " if msg else "") + ("<b>Can't be changed yet:</b> the udev rule that "
                                                 "allows it isn't installed (system-install.sh or the package).")
-        self.status.setText(msg or "Changes apply at once, and the firmware keeps them after a restart.")
+        sx = core.scx_state()
+        running = (f" Scheduler now: <b>{sx[0].capitalize()} {core.SCX_LABELS.get(sx[1], sx[1]).lower()}</b>."
+                   if sx else "")
+        self.status.setText((msg or "Changes apply at once, and the firmware keeps them after a restart.") + running)
+
+    def _sched_changed(self, src):
+        sc, mc = self.sched[src]
+        d = core.load_display(src)
+        d["scx_sched"], d["scx_mode"] = _combo_get(sc), _combo_get(mc)
+        try:
+            core.save_display(src, d)
+        except OSError as e:
+            self.refresh(f"<b>Error:</b> {e}")
+            return
+        where = "AC power" if src == "ac" else "battery"
+        if src == core.current_source():
+            core.notify_service_display()  # in force now: the service switches it
+            QTimer.singleShot(2500, lambda: self.refresh(f"Scheduler for {where} saved and applied."))
+            self.refresh(f"Scheduler for {where} saved, switching…")
+        else:
+            self.refresh(f"Scheduler for {where} saved. It switches when you {'plug in' if src == 'ac' else 'unplug'}.")
 
     def _set(self, name, on):
         try:
@@ -1401,6 +1482,186 @@ class SystemPage(QWidget):
             core.reboot_to_firmware()
         except core.KbdLightError as e:
             self.refresh(f"<b>Error:</b> {e}")
+
+
+def _combo(items, on_change):
+    """A ComboBox of (label, value) pairs; value None is stored as "" ("Don't change")."""
+    c = ui.ComboBox()
+    for label, value in items:
+        c.addItem(label, "" if value is None else value)
+    c.currentIndexChanged.connect(lambda _i: on_change())
+    return c
+
+
+def _combo_set(c, value):
+    i = c.findData("" if value is None else value)
+    c.setCurrentIndex(max(i, 0))
+
+
+def _combo_get(c):
+    v = c.currentData()
+    return None if v == "" else v
+
+
+class DisplayEditor(QWidget):
+    """One power source's display, KDE energy and scheduler settings."""
+
+    def __init__(self, source, rates, on_change):
+        super().__init__()
+        self.source = source
+        self._on_change = on_change
+        self._loading = False
+        keep = "Don't change"
+
+        screen = QGroupBox("Screen")
+        self.refresh = _combo([(keep, None)] + [(f"{r:g} Hz", r) for r in rates], self._changed)
+        self.vrr = _combo([(keep, None)] + [(core.VRR_LABELS[v], v) for v in core.VRR_POLICIES], self._changed)
+        self.hdr = _combo([(keep, None), ("On", True), ("Off", False)], self._changed)
+        self.abm = _combo([(keep, None), ("Off", 0)] + [(f"Level {n}", n) for n in core.ABM_LEVELS[1:]],
+                          self._changed)
+        # A grid, every row stretching equally: the card matches the height of the two
+        # on the right and its four settings spread evenly down it.
+        sg = QGridLayout(screen)
+        sg.setHorizontalSpacing(14)
+        for row, (label, w) in enumerate((("Refresh rate", self.refresh), ("Adaptive sync", self.vrr),
+                                          ("HDR and wide colour", self.hdr),
+                                          ("Backlight power saving", self.abm))):
+            sg.addWidget(QLabel(label), row, 0, Qt.AlignVCenter)
+            sg.addWidget(w, row, 1, Qt.AlignVCenter)
+            sg.setRowStretch(row, 1)
+        sg.setColumnStretch(1, 1)
+
+        kde = QGroupBox("KDE energy saving")
+        kf = QFormLayout(kde)
+        self.bright_on = ui.ToggleSwitch("Set brightness")
+        self.bright_on.toggled.connect(self._changed)
+        self.bright = _SliderSpin(1, 100, " %", self._changed)
+        self.profile = _combo([(keep, None)] + [(core.POWER_MODE_LABELS[m], m) for m in core.POWER_MODES],
+                              self._changed)
+        kf.addRow(self.bright_on)
+        kf.addRow("Brightness", self.bright)
+        kf.addRow("Power profile", self.profile)
+
+        cols = QHBoxLayout()
+        cols.setSpacing(18)
+        cols.addWidget(screen, 1)  # the two cards side by side, the same height
+        cols.addWidget(kde, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.addLayout(cols)
+        layout.addStretch()
+
+    def set_values(self, d, kde):
+        self._loading = True
+        if d["refresh"] is not None and self.refresh.findData(d["refresh"]) < 0:
+            self.refresh.addItem(f"{d['refresh']:g} Hz", d["refresh"])  # saved, not offered now
+        for c, k in ((self.refresh, "refresh"), (self.vrr, "vrr"), (self.hdr, "hdr"), (self.abm, "abm")):
+            _combo_set(c, d[k])
+        self.bright_on.setChecked(kde["brightness"] is not None)
+        self.bright.setValue(kde["brightness"] if kde["brightness"] is not None else 50)
+        _combo_set(self.profile, kde["profile"])
+        self._loading = False
+        self._refresh_enabled()
+
+    def values(self):
+        d = core.load_display(self.source)  # keeps the scheduler, set on the System page
+        d.update({"refresh": _combo_get(self.refresh), "vrr": _combo_get(self.vrr), "hdr": _combo_get(self.hdr),
+                  "abm": _combo_get(self.abm)})
+        kde = {"brightness": self.bright.value() if self.bright_on.isChecked() else None,
+               "profile": _combo_get(self.profile)}
+        return core.normalize_display(d), kde
+
+    def _refresh_enabled(self):
+        self.bright.setEnabled(self.bright_on.isChecked())
+
+    def _changed(self):
+        self._refresh_enabled()
+        if not self._loading:
+            self._on_change()
+
+
+class DisplayPage(QWidget):
+    """Display, KDE energy and scheduler settings for AC and battery, applied by the
+    service when the power source changes."""
+
+    def __init__(self):
+        super().__init__()
+        st = core.panel_state()
+        rates = st["rates"] if st else []
+        self.tabs = QTabWidget()
+        self.editors = {}
+        for src in core.SOURCES:
+            ed = DisplayEditor(src, rates, self._edited)
+            self.editors[src] = ed
+            self.tabs.addTab(ed, "On AC power" if src == "ac" else "On battery")
+        self.status = ui.set_role(QLabel(), "status")
+        self.status.setWordWrap(True)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(lambda: self.refresh())
+        save = QPushButton("Save")
+        save.clicked.connect(lambda: self._save(apply_now=False))
+        apply = QPushButton("Save && apply now")
+        apply.setProperty("primary", True)
+        apply.setToolTip("Save both, then apply the settings for the power source in use now")
+        apply.clicked.connect(lambda: self._save(apply_now=True))
+        buttons = QHBoxLayout()
+        buttons.addWidget(refresh)
+        buttons.addStretch()
+        buttons.addWidget(save)
+        buttons.addWidget(apply)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs)
+        layout.addWidget(self.status)
+        layout.addStretch(1)
+        layout.addLayout(buttons)
+        self.tabs.setCurrentIndex(core.SOURCES.index(core.current_source()))
+        self.refresh()
+
+    def refresh(self, msg=""):
+        """Reload the saved settings (ours and KDE's) and show what's in force."""
+        for src, ed in self.editors.items():
+            ed.set_values(core.load_display(src), core.kde_power_settings(src))
+        self._dirty = False
+        self._show_status(msg)
+
+    def _edited(self):
+        self._dirty = True
+        self._show_status("Not saved yet.")
+
+    def _show_status(self, msg=""):
+        src = core.current_source()
+        parts = []
+        st = core.panel_state()
+        if st:
+            parts.append(f"<b>{st['refresh']:g} Hz</b>")
+            if st["vrr"]:
+                parts.append(f"adaptive sync <b>{core.VRR_LABELS[st['vrr']].lower()}</b>")
+            parts.append(f"HDR <b>{'on' if st['hdr'] else 'off'}</b>")
+            if st["abm"] is not None:
+                parts.append(f"backlight saving <b>{'off' if st['abm'] == 0 else 'level %d' % st['abm']}</b>")
+            if st["brightness"] is not None:
+                parts.append(f"brightness <b>{st['brightness']}%</b>")
+        now = (f"Now on {'AC power' if src == 'ac' else 'battery'}: " + ", ".join(parts) + "."
+               if parts else "Can't read the screen's settings (no KDE session?).")
+        self.status.setText(now + (f" {msg}" if msg else ""))
+
+    def _save(self, apply_now):
+        try:
+            for src, ed in self.editors.items():
+                d, kde = ed.values()
+                core.save_display(src, d)
+                if kde != core.kde_power_settings(src):
+                    core.set_kde_power_settings(src, kde["brightness"], kde["profile"])
+        except core.KbdLightError as e:
+            self._show_status(f"<b>Error:</b> {e}")
+            return
+        self._dirty = False
+        if apply_now:
+            core.notify_service_display()  # the service applies them in half a second
+            QTimer.singleShot(2500, lambda: self._show_status("Saved and applied."))
+            self._show_status("Saved, applying…")
+        else:
+            self._show_status("Saved. They apply at the next plug / unplug.")
 
 
 class KeyboardPage(QWidget):
@@ -1498,10 +1759,12 @@ class Window(QWidget):
         ("power", "Power mode", "Pick how the laptop balances speed, heat and battery."),
         ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
         ("fan", "Fan Control", "One curve from CPU temperature to fan speed, used in Custom mode."),
+        ("display", "Display", "Screen and brightness settings for AC and battery, switched automatically when you plug in or unplug."),
         ("keyboard", "Keyboard", "Backlight colour and brightness. AC and battery have their own profiles, switched automatically."),
         ("system", "System", "Firmware settings Linux can change, kept after a restart, and the way into the BIOS setup."),
     )
-    ICONS = {"power": "power", "tuning": "tuning", "fan": "fan", "keyboard": "keyboard", "system": "system"}
+    ICONS = {"power": "power", "tuning": "tuning", "fan": "fan", "display": "display", "keyboard": "keyboard",
+             "system": "system"}
 
     def __init__(self):
         super().__init__()
@@ -1511,10 +1774,11 @@ class Window(QWidget):
         self.keyboard = KeyboardPage()
         self.fan = FanPage()
         self.system = SystemPage()
+        self.display = DisplayPage()
         self.power.on_refresh = self._mode_changed
         self.power.on_tune = self._open_tuning
-        widgets = {"power": self.power, "tuning": self.tuning, "fan": self.fan, "keyboard": self.keyboard,
-                   "system": self.system}
+        widgets = {"power": self.power, "tuning": self.tuning, "fan": self.fan, "display": self.display,
+                   "keyboard": self.keyboard, "system": self.system}
 
         # Sidebar: icon and name, the four sections, and what's running now.
         side = QFrame()
@@ -1608,7 +1872,7 @@ class Window(QWidget):
         scroll.setWidget(body)
         return scroll
 
-    DEFAULT_SIZE = (1180, 1090)  # every page fits without scrolling (checked on the 83V9 at 130%)
+    DEFAULT_SIZE = (1180, 1045)  # every page fits without scrolling (checked on the 83V9 at 130%)
 
     def fit_to_content(self):
         """Open at the default size, made smaller only if the screen can't hold it
@@ -1640,6 +1904,8 @@ class Window(QWidget):
             self.power.refresh()
             self.fan.refresh()
             self.system.refresh()
+            if not self.display._dirty:
+                self.display.refresh()
         super().changeEvent(ev)
 
     def closeEvent(self, ev):

@@ -1439,7 +1439,7 @@ CHARGE_NOTES = {
     "Long_Life": "Stops at about 80% to make the battery last longer. Best if the laptop is "
                  "mostly plugged in.",
 }
-IDEAPAD_SWITCHES = {"fn_lock": "Fn lock", "usb_charging": "Always-on USB"}
+IDEAPAD_SWITCHES = {"fn_lock": "Fn lock", "usb_charging": "Always-on USB", "camera_power": "Camera"}
 
 
 def battery_dir():
@@ -1497,6 +1497,42 @@ def set_charge_mode(mode):
         raise KbdLightError(f"could not set the charge mode: {e}") from None
 
 
+def battery_health():
+    """Wear facts about the battery, or None: cycles, full and design capacity (Wh), maker."""
+    b = battery_dir()
+    if b is None:
+        return None
+
+    def read(name):
+        try:
+            return (b / name).read_text().strip()
+        except OSError:
+            return ""
+
+    full, design = read("energy_full"), read("energy_full_design")
+    unit = 1e6  # µWh -> Wh
+    if not (full.isdigit() and design.isdigit()):  # some batteries report charge (µAh) instead
+        full, design, unit = read("charge_full"), read("charge_full_design"), None
+    h = {"cycles": int(read("cycle_count")) if read("cycle_count").isdigit() else None,
+         "maker": " ".join(x for x in (read("manufacturer"), read("model_name")) if x),
+         "technology": read("technology"), "full": None, "design": None, "unit": "Wh" if unit else "mAh"}
+    if full.isdigit() and design.isdigit() and int(design) > 0:
+        div = unit or 1000
+        h["full"], h["design"] = int(full) / div, int(design) / div
+    return h
+
+
+def firmware_info() -> dict:
+    """Model and firmware versions from the DMI table."""
+    def dmi(name):
+        try:
+            return Path("/sys/class/dmi/id", name).read_text().strip()
+        except OSError:
+            return ""
+    return {"model": dmi("product_version"), "machine": dmi("product_name"), "bios": dmi("bios_version"),
+            "bios_release": dmi("bios_release"), "bios_date": dmi("bios_date"), "ec": dmi("ec_firmware_release")}
+
+
 def _ideapad_file(name):
     for d in Path("/sys/bus/platform/drivers/ideapad_acpi").glob("VPC2004*"):
         if (d / name).exists():
@@ -1505,7 +1541,7 @@ def _ideapad_file(name):
 
 
 def ideapad_switch(name):
-    """True / False for an ideapad switch (fn_lock, usb_charging), None if absent."""
+    """True / False for an ideapad switch (fn_lock, usb_charging, camera_power), None if absent."""
     p = _ideapad_file(name)
     try:
         return p.read_text().strip() == "1"
@@ -1555,3 +1591,253 @@ def firmware_setup_supported() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return r.returncode == 0 and '"yes"' in r.stdout
+
+
+# ---------------------------------------------------------------- display, per power source
+# kbdlightd applies these a few seconds after a plug / unplug and at login:
+# refresh rate, adaptive sync, HDR (with wide colour) and backlight power saving
+# through kscreen-doctor, and the sched_ext scheduler's mode through scxctl.
+# Brightness and the power profile stay KDE's own energy settings (powerdevilrc):
+# the app reads and writes them there, KDE applies them. None means "don't change".
+
+VRR_POLICIES = ("never", "always", "automatic")  # kscreen's order: 0, 1, 2
+VRR_LABELS = {"never": "Never", "always": "Always", "automatic": "Automatic"}
+ABM_LEVELS = (0, 1, 2, 3, 4)
+SCX_MODES = ("auto", "gaming", "powersave", "lowlatency", "server")
+SCX_LABELS = {"auto": "Auto", "gaming": "Gaming", "powersave": "Power save",
+              "lowlatency": "Low latency", "server": "Server"}
+DISPLAY_KEYS = ("refresh", "vrr", "hdr", "abm", "scx_sched", "scx_mode")
+DEFAULT_DISPLAY = {k: None for k in DISPLAY_KEYS}
+KDE_GROUPS = {"ac": "AC", "battery": "Battery"}
+DISPLAY_START_DELAY_MS = 10000  # at login: let KWin and KDE's own energy settings settle
+DISPLAY_SWITCH_DELAY_MS = 3000  # after a plug / unplug
+
+
+def normalize_display(raw) -> dict:
+    d = dict(DEFAULT_DISPLAY)
+    if not isinstance(raw, dict):
+        return d
+    r = raw.get("refresh")
+    if isinstance(r, (int, float)) and 20 <= r <= 500:
+        d["refresh"] = round(float(r), 2)
+    if raw.get("vrr") in VRR_POLICIES:
+        d["vrr"] = raw["vrr"]
+    if isinstance(raw.get("hdr"), bool):
+        d["hdr"] = raw["hdr"]
+    if raw.get("abm") in ABM_LEVELS and not isinstance(raw.get("abm"), bool):
+        d["abm"] = raw["abm"]
+    if isinstance(raw.get("scx_sched"), str) and re.fullmatch(r"[a-z0-9_]+", raw["scx_sched"]):
+        d["scx_sched"] = raw["scx_sched"]
+    if raw.get("scx_mode") in SCX_MODES:
+        d["scx_mode"] = raw["scx_mode"]
+    return d
+
+
+def load_display(source) -> dict:
+    try:
+        raw = json.loads(CONFIG_FILE.read_text()).get("display", {})
+    except (FileNotFoundError, ValueError, OSError):
+        raw = {}
+    return normalize_display(raw.get(source))
+
+
+def save_display(source, d):
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        data = load_config()
+    data.setdefault("display", {})[source] = normalize_display(d)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(CONFIG_FILE)
+
+
+def notify_service_display():
+    """Tell kbdlightd display settings were saved, so it applies them at once."""
+    import subprocess
+    try:
+        subprocess.run(["systemctl", "--user", "kill", "--signal=SIGUSR2", "kbdlightd.service"],
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _run(cmd, timeout=10):
+    import subprocess
+    # Tools like kscreen-doctor are Qt apps too: don't hand them a caller's Qt platform
+    # override (an offscreen render would make them miss the real session).
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    except FileNotFoundError:
+        raise KbdLightError(f"{cmd[0]} isn't installed") from None
+    except subprocess.TimeoutExpired:
+        raise KbdLightError(f"{cmd[0]} did not respond within {timeout} s") from None
+
+
+def panel_state():
+    """The built-in screen as KDE sees it, or None (no KDE session / kscreen-doctor)."""
+    try:
+        r = _run(["kscreen-doctor", "-j"])
+        outputs = json.loads(r.stdout).get("outputs", []) if r.returncode == 0 else []
+    except (KbdLightError, ValueError):
+        return None
+    out = next((o for o in outputs if o.get("connected") and o.get("enabled")
+                and (str(o.get("name", "")).startswith("eDP") or o.get("type") == 7)), None)
+    if not out:
+        return None
+    modes = out.get("modes", [])
+    cur = next((m for m in modes if str(m.get("id")) == str(out.get("currentModeId"))), None)
+    size = cur["size"] if cur else out.get("size", {})
+    same = [m for m in modes if m.get("size") == size]
+    rates = sorted({round(float(m["refreshRate"]), 2) for m in same}, reverse=True)
+    vrr = out.get("vrrPolicy")
+    st = {
+        "name": out["name"],
+        "size": (size.get("width"), size.get("height")),
+        "modes": same,
+        "rates": rates,
+        "refresh": round(float(cur["refreshRate"]), 2) if cur else None,
+        "vrr": VRR_POLICIES[vrr] if isinstance(vrr, int) and 0 <= vrr < 3 else None,
+        "hdr": bool(out.get("hdr")),
+        "wcg": bool(out.get("wcg")),
+        "brightness": round(out["brightness"] * 100) if isinstance(out.get("brightness"), (int, float)) else None,
+        "abm": None,
+    }
+    try:  # backlight power saving isn't in the JSON, only in the text listing
+        txt = re.sub(r"\x1b\[[0-9;]*m", "", _run(["kscreen-doctor", "-o"]).stdout)
+        block = txt.split(f" {st['name']} ", 1)[1] if f" {st['name']} " in txt else txt
+        m = re.search(r"Adaptive backlight modulation: supported, set to (\d+)", block)
+        st["abm"] = int(m.group(1)) if m else None
+    except KbdLightError:
+        pass
+    return st
+
+
+def scx_state():
+    """(scheduler, mode) of the running sched_ext scheduler, e.g. ("bpfland", "auto"), or None."""
+    try:
+        r = _run(["scxctl", "get"], timeout=5)
+    except KbdLightError:
+        return None
+    m = re.search(r"running (\S+) in (\S+) mode", r.stdout)
+    return (m.group(1).lower(), m.group(2).lower()) if m else None
+
+
+def scx_schedulers() -> list:
+    """The sched_ext schedulers scxctl can run, e.g. ["bpfland", "lavd", ...]."""
+    try:
+        r = _run(["scxctl", "list"], timeout=5)
+    except KbdLightError:
+        return []
+    m = re.search(r"\[(.*)\]", r.stdout)
+    return re.findall(r'"([a-z0-9_]+)"', m.group(1)) if m else []
+
+
+def kde_power_settings(source) -> dict:
+    """KDE's energy settings for `source`: brightness (%, None = KDE leaves it) and
+    power profile (None = KDE leaves it)."""
+    group = KDE_GROUPS[source]
+
+    def read(sub, key):
+        try:
+            r = _run(["kreadconfig6", "--file", "powerdevilrc", "--group", group, "--group", sub,
+                      "--key", key], timeout=5)
+        except KbdLightError:
+            return ""
+        return r.stdout.strip()
+
+    use = read("Display", "UseProfileSpecificDisplayBrightness").lower() == "true"
+    b = read("Display", "DisplayBrightness")
+    profile = read("Performance", "PowerProfile")
+    return {"brightness": int(b) if use and b.isdigit() else None,
+            "profile": profile if profile in POWER_MODES else None}
+
+
+def set_kde_power_settings(source, brightness, profile):
+    """Write KDE's energy settings for `source` and have KDE reload them."""
+    group = KDE_GROUPS[source]
+    if DRY_RUN:
+        print(f"[dry-run] powerdevilrc {group}: brightness {brightness}, profile {profile}", file=sys.stderr)
+        return
+
+    def write(sub, key, value):
+        cmd = ["kwriteconfig6", "--file", "powerdevilrc", "--group", group, "--group", sub, "--key", key]
+        r = _run(cmd + (["--delete"] if value is None else [str(value)]), timeout=5)
+        if r.returncode != 0:
+            raise KbdLightError(f"couldn't write KDE's energy settings: {r.stderr.strip()}")
+
+    write("Display", "UseProfileSpecificDisplayBrightness", "true" if brightness is not None else "false")
+    if brightness is not None:
+        write("Display", "DisplayBrightness", int(brightness))
+    write("Performance", "PowerProfile", profile)
+    try:
+        _run(["busctl", "--user", "call", "org.kde.Solid.PowerManagement", "/org/kde/Solid/PowerManagement",
+              "org.kde.Solid.PowerManagement", "reparseConfiguration"], timeout=5)
+    except KbdLightError:
+        pass  # KDE picks the file up at the next login anyway
+
+
+def display_command(d, st):
+    """kscreen-doctor arguments that bring the screen state `st` to the settings `d`
+    (only what differs)."""
+    n = st["name"]
+    args = []
+    if d["refresh"] is not None and st["refresh"] is not None and abs(st["refresh"] - d["refresh"]) > 0.05:
+        mode = min(st["modes"], key=lambda m: abs(float(m["refreshRate"]) - d["refresh"]), default=None)
+        if mode:
+            args.append(f"output.{n}.mode.{mode['id']}")
+    if d["vrr"] is not None and st["vrr"] != d["vrr"]:
+        args.append(f"output.{n}.vrrpolicy.{d['vrr']}")
+    if d["hdr"] is not None and (st["hdr"] != d["hdr"] or st["wcg"] != d["hdr"]):
+        on = "enable" if d["hdr"] else "disable"
+        args += [f"output.{n}.hdr.{on}", f"output.{n}.wcg.{on}"]
+    if d["abm"] is not None and st["abm"] != d["abm"]:
+        args.append(f"output.{n}.abm.{d['abm']}")
+    return args
+
+
+def apply_display(source=None, brightness=False, profile=False) -> str:
+    """Apply `source`'s display settings (default: the power source in use) and the
+    scheduler mode. With brightness / profile, also apply KDE's brightness and power
+    profile for it now (KDE itself does that on plug / unplug). Returns a summary."""
+    source = source or current_source()
+    d = load_display(source)
+    done = []
+    st = panel_state()
+    if st is None:
+        if any(d[k] is not None for k in ("refresh", "vrr", "hdr", "abm")) or brightness:
+            done.append("screen skipped (no KDE session yet)")
+    else:
+        args = display_command(d, st)
+        kde = kde_power_settings(source) if (brightness or profile) else {}
+        if brightness and kde.get("brightness") is not None and st["brightness"] != kde["brightness"]:
+            args.append(f"output.{st['name']}.brightness.{kde['brightness']}")
+        if args:
+            if DRY_RUN:
+                print("[dry-run] kscreen-doctor " + " ".join(args), file=sys.stderr)
+            else:
+                r = _run(["kscreen-doctor", *args], timeout=15)
+                if r.returncode != 0:
+                    raise KbdLightError(f"kscreen-doctor failed: {(r.stderr or r.stdout).strip()}")
+            done.append(" ".join(a.split(".", 2)[2] for a in args))
+        if profile and kde.get("profile") and kde["profile"] != get_power_mode():
+            set_power_mode(kde["profile"])
+            done.append(f"power profile {kde['profile']}")
+    if d["scx_sched"] is not None or d["scx_mode"] is not None:
+        sx = scx_state()
+        sched = d["scx_sched"] or (sx[0] if sx else None)
+        mode = d["scx_mode"] or (sx[1] if sx and sched == sx[0] else "auto")
+        if sched is None:
+            done.append("scheduler skipped (none running)")
+        elif sx != (sched, mode):
+            cmd = ["switch" if sx else "start", "--sched", sched, "--mode", mode]
+            if DRY_RUN:
+                print("[dry-run] scxctl " + " ".join(cmd), file=sys.stderr)
+            else:
+                r = _run(["scxctl", *cmd], timeout=15)
+                if r.returncode != 0:  # some setups only allow it as root
+                    _run_sudo(["scxctl", *cmd])
+            done.append(f"scheduler {sched} {mode}")
+    return f"display on {source}: " + ("; ".join(done) if done else "already in force")
