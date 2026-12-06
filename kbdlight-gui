@@ -1665,44 +1665,62 @@ class ArrowKeysArt(QWidget):
     """A drawing of the arrow keys with the two remappable keys either side of up
     highlighted, and a line from each out to its settings card."""
 
-    KW, KH, GAP = 54, 44, 8
+    KW, KH, GAP = 54, 40, 7
+    GLOW = "#8f7dff"  # the keyboard's backlight outline
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(3 * self.KW + 2 * self.GAP + 60, 2 * self.KH + self.GAP + 4)
+        self.setMinimumSize(3 * self.KW + 2 * self.GAP + 60, 2 * self.KH + self.GAP + 6)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-    def _key(self, p, rect, glyph=None, special=False, faded=False, text=None):
+    @staticmethod
+    def _hexagon(c, w, h, tip):
+        """A flat-topped hexagon centred on c, w wide and h tall, its left and
+        right ends pointed (tip = how far each point sticks out)."""
+        x0, x1, y0, y1 = c.x() - w / 2, c.x() + w / 2, c.y() - h / 2, c.y() + h / 2
+        path = QPainterPath(QPointF(x0 + tip, y0))
+        for pt in ((x1 - tip, y0), (x1, c.y()), (x1 - tip, y1), (x0 + tip, y1), (x0, c.y())):
+            path.lineTo(QPointF(*pt))
+        path.closeSubpath()
+        return path
+
+    def _key(self, p, rect, glyph, special=False):
         p.save()
-        if faded:
-            p.setOpacity(0.28)
         path = QPainterPath()
-        path.addRoundedRect(rect, 9, 9)
-        p.fillPath(path, QColor("#1b2130" if special else "#141925"))
+        path.addRoundedRect(rect, 8, 8)
+        p.fillPath(path, QColor("#1d1f38" if special else "#151829"))
         if special:
-            p.setPen(QPen(QBrush(ui.gradient(rect.left(), rect.top(), rect.right(), rect.bottom())), 2))
+            p.setPen(QPen(QBrush(ui.gradient(rect.left(), rect.top(), rect.right(), rect.bottom())), 2.2))
         else:
-            p.setPen(QPen(QColor("#3a4566"), 1.2))
+            glow = QColor(self.GLOW)
+            glow.setAlpha(200)
+            p.setPen(QPen(glow, 1.4))
         p.drawPath(path)
         c = rect.center()
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("white" if special else ui.TEXT_SOFT))
-        if glyph == "dash":
-            p.drawRoundedRect(QRectF(c.x() - 11, c.y() - 2, 22, 4), 2, 2)
-        elif glyph in ("up", "down", "left", "right"):
-            t = 6
-            pts = {"up": [(0, -t), (-t, t * 0.6), (t, t * 0.6)], "down": [(0, t), (-t, -t * 0.6), (t, -t * 0.6)],
-                   "left": [(-t, 0), (t * 0.6, -t), (t * 0.6, t)], "right": [(t, 0), (-t * 0.6, -t), (-t * 0.6, t)]}
-            path = QPainterPath()
-            first = True
-            for dx, dy in pts[glyph]:
-                (path.moveTo if first else path.lineTo)(QPointF(c.x() + dx, c.y() + dy))
-                first = False
-            path.closeSubpath()
-            p.drawPath(path)
-        if text:
-            p.setPen(QColor(ui.TEXT_SOFT))
-            p.drawText(rect, Qt.AlignCenter, text)
+        if glyph == "hotkey":
+            # As on the real keys: rings of hexagons pressed into the cap, round a lit bar.
+            ring = QColor("#9aa3d6")
+            p.setBrush(Qt.NoBrush)
+            w, h = rect.width() - 8, rect.height() - 8
+            for i in range(7):
+                ring.setAlpha(110 - i * 10)
+                p.setPen(QPen(ring, 0.9))
+                f = 1 - i * 0.1
+                p.drawPath(self._hexagon(c, w * f, h * f, h * f * 0.3))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#fff4e8"))
+            p.drawPath(self._hexagon(c, 18, 5, 2.5))
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#d9d4ff"))
+            t = 4.5
+            pts = {"up": [(0, -t), (-t, t * 0.7), (t, t * 0.7)], "down": [(0, t), (-t, -t * 0.7), (t, -t * 0.7)],
+                   "left": [(-t, 0), (t * 0.7, -t), (t * 0.7, t)], "right": [(t, 0), (-t * 0.7, -t), (-t * 0.7, t)]}
+            tri = QPainterPath()
+            for i, (dx, dy) in enumerate(pts[glyph]):
+                (tri.lineTo if i else tri.moveTo)(QPointF(c.x() + dx, c.y() + dy))
+            tri.closeSubpath()
+            p.drawPath(tri)
         p.restore()
 
     def paintEvent(self, _ev):
@@ -1720,9 +1738,9 @@ class ArrowKeysArt(QWidget):
         p.setPen(grad)
         p.drawLine(QPointF(4, cy), QPointF(cols[0] - 6, cy))
         p.drawLine(QPointF(cols[2] + kw + 6, cy), QPointF(self.width() - 4, cy))
-        self._key(p, QRectF(cols[0], top, kw, kh), "dash", special=True)
+        self._key(p, QRectF(cols[0], top, kw, kh), "hotkey", special=True)
         self._key(p, QRectF(cols[1], top, kw, kh), "up")
-        self._key(p, QRectF(cols[2], top, kw, kh), "dash", special=True)
+        self._key(p, QRectF(cols[2], top, kw, kh), "hotkey", special=True)
         bottom = top + kh + g
         for col, glyph in zip(cols, ("left", "down", "right")):
             self._key(p, QRectF(col, bottom, kw, kh), glyph)
