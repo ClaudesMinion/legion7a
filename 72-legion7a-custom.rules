@@ -8,5 +8,5 @@ ACTION=="add", SUBSYSTEM=="drm", ENV{DEVTYPE}=="drm_minor", KERNEL=="card[0-9]*"
 # ...and the battery charge mode (Standard / Rapid charge / Conservation), Fn lock and
 # Always-on USB (ideapad driver). The charge mode file appears when the ideapad driver
 # hooks the battery, so both the driver's bind and the battery's add set it up.
-ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="VPC2004:*", RUN+="/bin/sh -c 'for f in /sys%p/fn_lock /sys%p/usb_charging /sys/class/power_supply/BAT*/charge_types; do [ -e $$f ] && chgrp wheel $$f && chmod g+w $$f; done; true'"
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="VPC2004:*", RUN+="/bin/sh -c 'for f in /sys%p/fn_lock /sys%p/usb_charging /sys%p/camera_power /sys/class/power_supply/BAT*/charge_types; do [ -e $$f ] && chgrp wheel $$f && chmod g+w $$f; done; true'"
 ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="BAT*", RUN+="/bin/sh -c 'f=/sys%p/charge_types; [ -e $$f ] && chgrp wheel $$f && chmod g+w $$f; true'"

@@ -74,6 +74,8 @@ QGroupBox {{
     font-size: 12pt;
     font-weight: 600;
 }}
+QGroupBox[compact="true"] {{ padding: 14px 20px 14px 20px; }}
+QGroupBox QLabel[role="cardtitle"] {{ color: {TEXT}; font-size: 12pt; font-weight: 600; padding-right: 10px; }}
 QGroupBox::title {{
     subcontrol-origin: padding;
     subcontrol-position: top left;
@@ -240,6 +242,7 @@ ICONS = {
     "fan": '<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2 0 3 2 2 4l-4 4"/>'
            '<path d="M14 12c4 0 7 1 7 4 0 2-2 3-4 2l-4-4"/><path d="M12 14c0 4-1 7-4 7-2 0-3-2-2-4l4-4"/>'
            '<path d="M10 12c-4 0-7-1-7-4 0-2 2-3 4-2l4 4"/>',
+    "display": '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
     "keyboard": '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
     "power-saver": '<path d="M11 20A7 7 0 0 1 4 13c0-6 6-9 16-9 0 10-3 16-9 16zM4 20l7-7"/>',
     "balanced": '<path d="M12 3v18M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z"/>',

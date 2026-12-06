@@ -42,9 +42,13 @@ system. Other BIOS or EC versions may change firmware behaviour.
 |---|---|
 | ![Custom tuning](docs/screenshots/tuning-custom.png) | ![Battery tuning](docs/screenshots/tuning-battery.png) |
 
-| Fan Control: Custom mode | System |
+| Fan Control: Custom mode | Display |
 |---|---|
-| ![Fan Control tab](docs/screenshots/fan-control.png) | ![System page](docs/screenshots/system.png) |
+| ![Fan Control tab](docs/screenshots/fan-control.png) | ![Display page](docs/screenshots/display.png) |
+
+| System | |
+|---|---|
+| ![System page](docs/screenshots/system.png) | |
 
 ## What it does
 
@@ -61,8 +65,10 @@ system. Other BIOS or EC versions may change firmware behaviour.
 **Per-mode tuning**, kept separately for AC and battery (battery: Power saver
 and Balanced only)
 - Power limits (sustained / slow / fast) for Power saver and Extreme, via
-  ryzenadj. Balanced and Performance are greyed out: the firmware keeps
-  re-tuning their limits itself.
+  ryzenadj. Balanced and Performance are greyed out: the firmware always
+  overrides their limits, even with the BIOS's Smart Power off (tested: a higher
+  sustained limit is pulled back to the firmware's own within minutes, under load
+  and well below the temperature limit).
 - **Custom mode**: fixed power limits through Lenovo's own firmware settings
   (sustained 40-125 W, slow 55-145 W, fast 66-165 W), the same current limits as
   Performance/Extreme (TDC 160 A, EDC 270 A) and a CPU temperature failsafe
@@ -96,11 +102,27 @@ and Balanced only)
 - The curve overrides the firmware's fan control while it runs. All other modes
   keep the firmware's fan behaviour.
 
+**Display** (separate AC and battery settings, switched on plug / unplug)
+- Refresh rate, adaptive sync (Never / Always / Automatic), HDR with wide colour,
+  and backlight power saving (ABM, off or levels 1-4), set through
+  `kscreen-doctor` 3 s after the power source changes and 10 s after login.
+  Only what differs is changed; every setting can be left as "Don't change".
+- Brightness and power profile are KDE's own energy settings: the page reads and
+  writes them there, so System Settings and the app always agree, and KDE applies
+  them. At login the service also re-applies the brightness, which KDE's own
+  write can lose while the panel is still starting.
+- Replaces per-source shell scripts in KDE's "Run script" energy setting.
+
 **Battery and system**
 - Battery charging on the Power mode page: Standard, Rapid charge, or
   Conservation (stops at about 80% to extend battery life); one at a time.
-- System page: Fn lock and Always-on USB (charging from USB while off or
-  asleep). The firmware keeps these, and the charge mode, after a restart.
+- System page: battery health (charge cycles, capacity compared with new) and
+  the BIOS and EC firmware versions.
+- Fn lock, Always-on USB (charging from USB while off or asleep) and a camera
+  switch that cuts the webcam's power in the firmware. The firmware keeps these,
+  and the charge mode, after a restart.
+- CPU scheduler: the sched_ext scheduler and mode (`scxctl`) for AC and for
+  battery, switched with the display settings.
 - Restart into BIOS setup, for the settings Linux can't change on this laptop
   (graphics memory size, virtualization, Secure Boot, boot options).
 
@@ -113,7 +135,10 @@ and Balanced only)
 - Lenovo Legion 7 15ASH11 (83V9), AMD Ryzen AI Max
 - A recent kernel with the `lenovo-wmi-gamezone` and `lenovo-wmi-other` drivers
   (tested on 7.3; fan control needs `lenovo-wmi-other`'s fan support)
-- KDE Plasma 6 (for the mode-change popups)
+- KDE Plasma 6 (mode-change popups; `kscreen-doctor` and KDE's energy settings
+  for the Display page)
+- Optional: `scxctl` (sched_ext schedulers, e.g. CachyOS's `scx-tools`) for the
+  CPU scheduler setting
 - Python 3, PySide6, dbus-python, PyGObject, pyudev
 - `tuned` and `tuned-ppd` (power-profiles API)
 - `ryzenadj` and the `ryzen_smu` kernel module
@@ -143,15 +168,15 @@ systemctl --user restart kbdlightd
 
 | File | What it is |
 |---|---|
-| `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Keyboard, System pages) |
+| `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Display, Keyboard, System pages) |
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
-| `kbdlightd` + `kbdlightd.service` | User service: applies profiles and tuning, syncs Fn+Q |
+| `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
 | `legion7a_ui.py` | The window's look: dark theme, icons and custom widgets |
 | `co_verify.py`, `tune_sweep.py` | `kbdlight tune verify` (undervolt check) and `kbdlight tune sweep` |
 | `70-kbdlight.rules` | Keyboard access for the logged-in user |
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
-| `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits, the fan speed, the GPU level and clock range, the battery charge mode, Fn lock and Always-on USB |
+| `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits, the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
 | `packaging/` | Arch PKGBUILD and the sudoers example |
 

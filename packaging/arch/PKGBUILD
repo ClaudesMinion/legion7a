@@ -26,6 +26,8 @@ depends=(
 optdepends=(
   'ryzen_smu-dkms-git: read the limits in force (status line, sweep, change-only applies)'
   'python-pillow: install.sh resizing a local PNG icon'
+  'kscreen: Display page (refresh rate, adaptive sync, HDR, backlight power saving)'
+  'scx-tools: CPU scheduler setting (scxctl)'
 )
 makedepends=('git')
 provides=("$_name")
