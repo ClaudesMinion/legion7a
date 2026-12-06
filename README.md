@@ -130,6 +130,17 @@ and Balanced only)
 - Colour by hex, 8 brightness steps, on/off, or hand back to the keyboard's own
   effects; separate AC and battery profiles applied automatically.
 
+**The two keys beside the up arrow** (Page Up and Page Down)
+- On the Keyboard page, next to a drawing of the arrow keys: each can stay as it
+  is, become another key (Home, End, Insert, Delete, Print Screen), a media key
+  (play/pause, next/previous track, mute, volume, microphone mute), or open any
+  installed app.
+- The remap is a hwdb file (`/etc/udev/hwdb.d/90-legion7a-keys.hwdb`), written by
+  a small root helper, `legion7a-keymap`, that accepts only those key names. It
+  applies everywhere, including the login screen. Opening an app sets the key to
+  a spare Launch key and binds it as that app's launch shortcut in KDE (also shown
+  under System Settings -> Shortcuts).
+
 ## Requirements
 
 - Lenovo Legion 7 15ASH11 (83V9), AMD Ryzen AI Max
@@ -169,6 +180,7 @@ systemctl --user restart kbdlightd
 | File | What it is |
 |---|---|
 | `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Display, Keyboard, System pages) |
+| `legion7a-keymap` | Root helper (run through sudo) that remaps the two keys beside the up arrow |
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
@@ -178,7 +190,7 @@ systemctl --user restart kbdlightd
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
 | `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits, the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
-| `packaging/` | Arch PKGBUILD and the sudoers example |
+| `packaging/` | Arch PKGBUILD and the sudoers example (ryzenadj, cpupower, legion7a-keymap) |
 
 ## Licence
 

@@ -13,7 +13,7 @@ from PySide6.QtCore import (  # noqa: E402
 from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
 from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
+    QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QMessageBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -92,9 +92,6 @@ class ProfileEditor(QWidget):
         ends.addStretch()
         ends.addWidget(ui.set_role(QLabel("Full"), "muted"))
         bf.addLayout(ends)
-        bnote = ui.set_role(QLabel("This profile is applied automatically when you plug in or unplug."), "muted")
-        bnote.setWordWrap(True)
-        bf.addWidget(bnote)
         bf.addStretch()
 
         cols = QHBoxLayout()
@@ -1664,6 +1661,157 @@ class DisplayPage(QWidget):
             self._show_status("Saved. They apply at the next plug / unplug.")
 
 
+class ArrowKeysArt(QWidget):
+    """A drawing of the arrow keys with the two remappable keys either side of up
+    highlighted, and a line from each out to its settings card."""
+
+    KW, KH, GAP = 54, 44, 8
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(3 * self.KW + 2 * self.GAP + 60, 2 * self.KH + self.GAP + 4)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def _key(self, p, rect, glyph=None, special=False, faded=False, text=None):
+        p.save()
+        if faded:
+            p.setOpacity(0.28)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 9, 9)
+        p.fillPath(path, QColor("#1b2130" if special else "#141925"))
+        if special:
+            p.setPen(QPen(QBrush(ui.gradient(rect.left(), rect.top(), rect.right(), rect.bottom())), 2))
+        else:
+            p.setPen(QPen(QColor("#3a4566"), 1.2))
+        p.drawPath(path)
+        c = rect.center()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("white" if special else ui.TEXT_SOFT))
+        if glyph == "dash":
+            p.drawRoundedRect(QRectF(c.x() - 11, c.y() - 2, 22, 4), 2, 2)
+        elif glyph in ("up", "down", "left", "right"):
+            t = 6
+            pts = {"up": [(0, -t), (-t, t * 0.6), (t, t * 0.6)], "down": [(0, t), (-t, -t * 0.6), (t, -t * 0.6)],
+                   "left": [(-t, 0), (t * 0.6, -t), (t * 0.6, t)], "right": [(t, 0), (-t * 0.6, -t), (-t * 0.6, t)]}
+            path = QPainterPath()
+            first = True
+            for dx, dy in pts[glyph]:
+                (path.moveTo if first else path.lineTo)(QPointF(c.x() + dx, c.y() + dy))
+                first = False
+            path.closeSubpath()
+            p.drawPath(path)
+        if text:
+            p.setPen(QColor(ui.TEXT_SOFT))
+            p.drawText(rect, Qt.AlignCenter, text)
+        p.restore()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        kw, kh, g = self.KW, self.KH, self.GAP
+        cx = self.width() / 2
+        top = (self.height() - 2 * kh - g) / 2  # the cluster centred; the lines meet the top row
+        cy = top + kh / 2
+        x0 = cx - 1.5 * kw - g
+        cols = [x0, x0 + kw + g, x0 + 2 * (kw + g)]
+        # Lines from the two keys out to the cards on either side.
+        grad = QPen(QBrush(ui.gradient(0, 0, self.width(), 0)), 2)
+        grad.setCapStyle(Qt.RoundCap)
+        p.setPen(grad)
+        p.drawLine(QPointF(4, cy), QPointF(cols[0] - 6, cy))
+        p.drawLine(QPointF(cols[2] + kw + 6, cy), QPointF(self.width() - 4, cy))
+        self._key(p, QRectF(cols[0], top, kw, kh), "dash", special=True)
+        self._key(p, QRectF(cols[1], top, kw, kh), "up")
+        self._key(p, QRectF(cols[2], top, kw, kh), "dash", special=True)
+        bottom = top + kh + g
+        for col, glyph in zip(cols, ("left", "down", "right")):
+            self._key(p, QRectF(col, bottom, kw, kh), glyph)
+
+
+class KeysPanel(QGroupBox):
+    """The two keys either side of the up arrow (Page Up / Page Down): another key,
+    a media key, or a shortcut that opens an app. A slim card on the Keyboard page:
+    each key's settings beside a drawing of the arrow keys."""
+
+    def __init__(self, on_change):
+        super().__init__()
+        self.setProperty("compact", True)
+        self._on_change = on_change
+        self.dirty = False
+        self.apps = core.desktop_apps()
+        self.rows = {}
+        forms = {}
+        for k in core.EXTRA_KEYS:
+            action = ui.ComboBox()
+            group = None
+            for a, label, g in core.KEY_ACTIONS:
+                if group is not None and g != group:
+                    action.insertSeparator(action.count())
+                group = g
+                action.addItem(label + (" (normal)" if a == k else ""), a)
+            app = ui.ComboBox()
+            for fid, name in self.apps:
+                app.addItem(name, fid)
+            for c in (action, app):  # long app names mustn't widen the page
+                c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                c.setMinimumContentsLength(12)
+                c.currentIndexChanged.connect(lambda _i: self._edited())
+            f = QFormLayout()
+            f.setVerticalSpacing(8)
+            f.addRow("Key does", action)
+            f.addRow("App", app)
+            forms[k] = f
+            self.rows[k] = (action, app)
+        row = QHBoxLayout(self)
+        row.setSpacing(14)
+        row.addLayout(forms["pageup"], 5)
+        row.addWidget(ArrowKeysArt(), 3)
+        row.addLayout(forms["pagedown"], 5)
+        self.refresh()
+
+    def refresh(self):
+        keys = core.load_keys()
+        for k, (action, app) in self.rows.items():
+            for c in (action, app):
+                c.blockSignals(True)
+            action.setCurrentIndex(max(action.findData(keys[k]["action"]), 0))
+            app.setCurrentIndex(max(app.findData(keys[k]["app"] or "legion7a.desktop"), 0))
+            for c in (action, app):
+                c.blockSignals(False)
+        self.dirty = False
+        self._enable()
+
+    def _enable(self):
+        for action, app in self.rows.values():
+            app.setEnabled(action.currentData() == "app")
+
+    def _edited(self):
+        self.dirty = True
+        self._enable()
+        self._on_change()
+
+    def values(self):
+        return {k: {"action": action.currentData(), "app": app.currentData()}
+                for k, (action, app) in self.rows.items()}
+
+    def save(self) -> str:
+        """Apply and keep the key settings; raises KbdLightError (nothing saved) on failure."""
+        keys = self.values()
+        msg = core.apply_keys(keys, core.load_keys())
+        core.save_keys(keys)
+        self.dirty = False
+        return msg
+
+    @staticmethod
+    def status():
+        """What the keys send now, and a warning if the remap helper is missing."""
+        now = core.installed_keymap()
+        label = {**core.KEY_ACTION_LABELS, "prog1": "app shortcut", "prog2": "app shortcut"}
+        text = " / ".join(f"<b>{label.get(v, v)}</b>" for v in now)
+        if core.keymap_helper() is None:
+            text += " (can't remap yet: the legion7a-keymap helper isn't installed)"
+        return f"Keys beside ↑: {text}."
+
 class KeyboardPage(QWidget):
     def __init__(self):
         super().__init__()
@@ -1675,6 +1823,8 @@ class KeyboardPage(QWidget):
             ed = ProfileEditor(name, cfg["profiles"][name], self._edited)
             self.editors[name] = ed
             self.tabs.addTab(ed, title)
+
+        self.keys = KeysPanel(lambda: self._show_status("Key changes not saved yet."))
 
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
@@ -1690,7 +1840,9 @@ class KeyboardPage(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.tabs)
+        layout.addWidget(self.keys)
         layout.addWidget(self.status)
+        layout.addStretch(1)
         layout.addLayout(buttons)
 
         # Debounce live preview so dragging the slider doesn't flood the keyboard.
@@ -1710,7 +1862,7 @@ class KeyboardPage(QWidget):
         else:
             dev = f"Keyboard: <b>{found[0]}</b>."
         power = "AC" if core.on_ac_power() else "battery"
-        self.status.setText(f"{dev}&nbsp;&nbsp; Power: <b>{power}</b>. {extra}")
+        self.status.setText(f"{dev}&nbsp;&nbsp; Power: <b>{power}</b>.&nbsp;&nbsp; {KeysPanel.status()} {extra}")
 
     def _edited(self, editor):
         # Preview only the profile you're editing; the service re-applies the right one on power changes.
@@ -1737,7 +1889,13 @@ class KeyboardPage(QWidget):
                 return
             cfg["profiles"][name] = p
         core.save_config(cfg)
-        self._apply_saved("Saved.")
+        keys_msg = ""
+        if self.keys.dirty:
+            try:
+                keys_msg = f" Keys: {self.keys.save()}."
+            except core.KbdLightError as e:
+                keys_msg = f" <b>Keys not saved:</b> {e}."
+        self._apply_saved("Saved." + keys_msg)
 
     def _apply_saved(self, msg=""):
         try:
@@ -1760,7 +1918,7 @@ class Window(QWidget):
         ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
         ("fan", "Fan Control", "One curve from CPU temperature to fan speed, used in Custom mode."),
         ("display", "Display", "Screen and brightness settings for AC and battery, switched automatically when you plug in or unplug."),
-        ("keyboard", "Keyboard", "Backlight colour and brightness. AC and battery have their own profiles, switched automatically."),
+        ("keyboard", "Keyboard", "Backlight colour and brightness for AC and battery, and the two keys beside the up arrow."),
         ("system", "System", "Firmware settings Linux can change, kept after a restart, and the way into the BIOS setup."),
     )
     ICONS = {"power": "power", "tuning": "tuning", "fan": "fan", "display": "display", "keyboard": "keyboard",

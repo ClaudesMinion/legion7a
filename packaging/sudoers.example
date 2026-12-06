@@ -1,7 +1,9 @@
-# Legion 7a: let members of wheel run the two tools the app uses without a
+# Legion 7a: let members of wheel run the tools the app uses without a
 # password prompt. ryzenadj sets power limits, current limits, temperature
-# limit and undervolt; cpupower sets CPU boost and clock limits.
+# limit and undervolt; cpupower sets CPU boost and clock limits;
+# legion7a-keymap remaps the Page Up / Page Down keys (it accepts only a fixed
+# list of key names and writes only /etc/udev/hwdb.d/90-legion7a-keys.hwdb).
 #
 # Install with:  sudo install -m440 sudoers.example /etc/sudoers.d/legion7a
 # then check:    sudo visudo -c
-%wheel ALL=(root) NOPASSWD: /usr/bin/ryzenadj, /usr/bin/cpupower
+%wheel ALL=(root) NOPASSWD: /usr/bin/ryzenadj, /usr/bin/cpupower, /usr/lib/legion7a/legion7a-keymap
