@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -I
+"""Remap the Legion 7a's Page Up / Page Down keys (the two keys by the arrow keys).
+
+Run as root (the app calls it through sudo):
+
+    legion7a-keymap PAGEUP_KEY PAGEDOWN_KEY
+
+Each argument is a key name from ALLOWED below; "pageup" and "pagedown" are the
+keys' own functions. Writes /etc/udev/hwdb.d/90-legion7a-keys.hwdb (or removes it
+when both keys are back to normal), rebuilds the hwdb and re-applies it to the
+keyboard. Nothing else is accepted or touched.
+"""
+import os
+import subprocess
+import sys
+
+HWDB = "/etc/udev/hwdb.d/90-legion7a-keys.hwdb"
+# The built-in keyboard (ITE 048d:c115) and the two keys' HID scan codes.
+MATCH = "evdev:input:b0003v048DpC115*"
+SCAN = ("7004b", "7004e")  # Page Up, Page Down
+DEFAULT = ("pageup", "pagedown")
+ALLOWED = {
+    "pageup", "pagedown", "home", "end", "insert", "delete", "sysrq",
+    "playpause", "nextsong", "previoussong", "mute", "volumeup", "volumedown", "micmute",
+    "prog1", "prog2",
+}
+
+
+def main(argv):
+    if len(argv) != 2 or any(a not in ALLOWED for a in argv):
+        print(f"usage: legion7a-keymap PAGEUP_KEY PAGEDOWN_KEY  (keys: {', '.join(sorted(ALLOWED))})",
+              file=sys.stderr)
+        return 2
+    if tuple(argv) == DEFAULT:
+        try:
+            os.remove(HWDB)
+        except FileNotFoundError:
+            pass
+    else:
+        lines = ["# Written by Legion 7a (legion7a-keymap): Page Up / Page Down key remap.",
+                 "# Delete this file and run `systemd-hwdb update` to undo.", MATCH]
+        lines += [f" KEYBOARD_KEY_{code}={key}" for code, key in zip(SCAN, argv) if key]
+        os.makedirs(os.path.dirname(HWDB), exist_ok=True)
+        tmp = HWDB + ".tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, HWDB)
+    subprocess.run(["systemd-hwdb", "update"], check=True)
+    # Re-run the keyboard's udev rules so the kernel picks up the new key codes now.
+    subprocess.run(["udevadm", "trigger", "--action=change", "--subsystem-match=input",
+                    "--sysname-match=event*", "--property-match=ID_VENDOR_ID=048d",
+                    "--property-match=ID_MODEL_ID=c115"], check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -157,12 +157,15 @@ What `system-install.sh` does as root:
 - Installs the udev rules into `/etc/udev/rules.d`. They give your admin group
   (`wheel`, or `sudo` on Debian and Ubuntu) access to the firmware power modes,
   Custom mode's power limits, the fan speed, the GPU settings, the battery
-  charge mode, Fn lock and Always-on USB.
+  charge mode, Fn lock, Always-on USB and the camera switch.
+- Installs the key remap helper as `/usr/local/lib/legion7a/legion7a-keymap`
+  (root-owned). It only writes `/etc/udev/hwdb.d/90-legion7a-keys.hwdb`.
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.
 - With `--sudoers`, writes `/etc/sudoers.d/legion7a`. It lets the admin group
-  run `ryzenadj` and `cpupower` without a password, and nothing else. Leave
+  run `ryzenadj`, `cpupower` and the key remap helper without a password, and
+  nothing else. Leave
   `--sudoers` out if you'd rather write that rule yourself; see
   `packaging/sudoers.example`.
 
@@ -195,6 +198,7 @@ systemctl --user disable --now kbdlightd
 rm ~/.local/bin/kbdlight ~/.local/bin/kbdlight-gui ~/.local/bin/kbdlightd
 rm ~/.config/systemd/user/kbdlightd.service ~/.local/share/applications/legion7a.desktop
 sudo rm /etc/udev/rules.d/7[012]-*legion7a*.rules /etc/udev/rules.d/70-kbdlight.rules
-sudo rm -r /etc/tuned/profiles/legion-* /etc/sudoers.d/legion7a
+sudo rm -r /etc/tuned/profiles/legion-* /etc/sudoers.d/legion7a /usr/local/lib/legion7a
+sudo rm -f /etc/udev/hwdb.d/90-legion7a-keys.hwdb && sudo systemd-hwdb update
 sudo mv /etc/tuned/ppd.conf.orig /etc/tuned/ppd.conf && sudo systemctl restart tuned tuned-ppd
 ```

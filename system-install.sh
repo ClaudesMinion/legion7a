@@ -2,8 +2,8 @@
 # Root part of the Legion 7a install: permission rules + tuned profiles. Run with sudo.
 #
 #   sudo ./system-install.sh             udev rules + tuned profiles
-#   sudo ./system-install.sh --sudoers   also let the admin group run ryzenadj and
-#                                        cpupower without a password
+#   sudo ./system-install.sh --sudoers   also let the admin group run ryzenadj,
+#                                        cpupower and the key remap helper without a password
 #                                        (/etc/sudoers.d/legion7a; read it first)
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +21,8 @@ udevadm control --reload
 udevadm trigger --subsystem-match=hidraw --subsystem-match=platform-profile --subsystem-match=firmware-attributes --subsystem-match=hwmon --subsystem-match=drm --subsystem-match=platform --subsystem-match=power_supply --action=add
 udevadm settle
 sh "$DIR/tuned/install.sh"
+# Root helper for the key remap: a root-owned copy, since sudo runs it.
+install -Dm755 "$DIR/legion7a-keymap" /usr/local/lib/legion7a/legion7a-keymap
 
 if [ "$1" = "--sudoers" ]; then
     find_tool() {
@@ -32,11 +34,12 @@ if [ "$1" = "--sudoers" ]; then
     RYZENADJ=$(find_tool ryzenadj)
     CPUPOWER=$(find_tool cpupower)
     TMP=$(mktemp)
-    sed -e "s#^%wheel ALL=(root) NOPASSWD: .*#%$GROUP ALL=(root) NOPASSWD: $RYZENADJ, $CPUPOWER#" \
+    KEYMAP=/usr/local/lib/legion7a/legion7a-keymap
+    sed -e "s#^%wheel ALL=(root) NOPASSWD: .*#%$GROUP ALL=(root) NOPASSWD: $RYZENADJ, $CPUPOWER, $KEYMAP#" \
         -e "s/members of wheel/members of $GROUP/" "$DIR/packaging/sudoers.example" > "$TMP"
     if visudo -cf "$TMP" >/dev/null; then
         install -m440 "$TMP" /etc/sudoers.d/legion7a
-        echo "Wrote /etc/sudoers.d/legion7a: %$GROUP may run $RYZENADJ and $CPUPOWER without a password"
+        echo "Wrote /etc/sudoers.d/legion7a: %$GROUP may run $RYZENADJ, $CPUPOWER and $KEYMAP without a password"
     else
         echo "The sudoers rule did not validate; nothing written" >&2
     fi

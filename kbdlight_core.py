@@ -1841,3 +1841,175 @@ def apply_display(source=None, brightness=False, profile=False) -> str:
                     _run_sudo(["scxctl", *cmd])
             done.append(f"scheduler {sched} {mode}")
     return f"display on {source}: " + ("; ".join(done) if done else "already in force")
+
+
+# ---------------------------------------------------------------- extra keys (Page Up / Page Down)
+# The two keys by the arrow keys are Page Up and Page Down. Each can become another
+# key (kernel remap through a hwdb file, written by the root helper legion7a-keymap)
+# or open an app: the key then sends Launch1 / Launch2, bound to the app in KDE's
+# global shortcuts (the same entry System Settings -> Shortcuts makes).
+
+EXTRA_KEYS = ("pageup", "pagedown")
+EXTRA_KEY_LABELS = {"pageup": "Left of ↑", "pagedown": "Right of ↑"}
+KEY_ACTIONS = [  # (id, label, group); the id is also the kernel key name for the remap
+    ("pageup", "Page Up", "Keys"), ("pagedown", "Page Down", "Keys"),
+    ("home", "Home", "Keys"), ("end", "End", "Keys"), ("insert", "Insert", "Keys"),
+    ("delete", "Delete", "Keys"), ("sysrq", "Print Screen", "Keys"),
+    ("playpause", "Play / pause", "Media"), ("nextsong", "Next track", "Media"),
+    ("previoussong", "Previous track", "Media"), ("mute", "Mute", "Media"),
+    ("volumeup", "Volume up", "Media"), ("volumedown", "Volume down", "Media"),
+    ("micmute", "Microphone mute", "Media"),
+    ("app", "Open an app", "Shortcut"),
+]
+KEY_ACTION_LABELS = {a: label for a, label, _g in KEY_ACTIONS}
+LAUNCH_KEY = {"pageup": "prog1", "pagedown": "prog2"}   # what the key sends to open an app
+LAUNCH_QT = {"pageup": 0x10000a3, "pagedown": 0x10000a4}  # Qt::Key_Launch1 / Key_Launch2
+KEYMAP_HWDB = Path("/etc/udev/hwdb.d/90-legion7a-keys.hwdb")
+KEYMAP_HELPER_DIRS = ("/usr/lib/legion7a", "/usr/local/lib/legion7a")
+
+
+def normalize_keys(raw) -> dict:
+    out = {}
+    raw = raw if isinstance(raw, dict) else {}
+    for k in EXTRA_KEYS:
+        r = raw.get(k) if isinstance(raw.get(k), dict) else {}
+        action = r.get("action") if r.get("action") in KEY_ACTION_LABELS else k
+        app = r.get("app") if isinstance(r.get("app"), str) and r["app"].endswith(".desktop") else None
+        if action == "app" and not app:
+            action = k
+        out[k] = {"action": action, "app": app if action == "app" else None}
+    return out
+
+
+def load_keys() -> dict:
+    try:
+        raw = json.loads(CONFIG_FILE.read_text()).get("keys", {})
+    except (FileNotFoundError, ValueError, OSError):
+        raw = {}
+    return normalize_keys(raw)
+
+
+def save_keys(keys):
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except (FileNotFoundError, ValueError, OSError):
+        data = load_config()
+    data["keys"] = normalize_keys(keys)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(CONFIG_FILE)
+
+
+def keymap_helper():
+    """The root helper's path (root-owned, so sudo may run it), or None."""
+    for d in KEYMAP_HELPER_DIRS:
+        p = os.path.join(d, "legion7a-keymap")
+        if os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def installed_keymap() -> tuple:
+    """What the hwdb file maps the two keys to now, e.g. ("prog1", "pagedown")."""
+    found = {}
+    try:
+        for line in KEYMAP_HWDB.read_text().splitlines():
+            m = re.match(r"\s*KEYBOARD_KEY_(7004b|7004e)=(\w+)", line)
+            if m:
+                found[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return found.get("7004b", "pageup"), found.get("7004e", "pagedown")
+
+
+def wanted_keymap(keys) -> tuple:
+    return tuple(LAUNCH_KEY[k] if keys[k]["action"] == "app" else keys[k]["action"] for k in EXTRA_KEYS)
+
+
+def desktop_apps() -> list:
+    """Installed apps as (desktop file id, name), sorted by name; hidden ones left out."""
+    dirs = [Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "applications"]
+    dirs += [Path(d) / "applications" for d in
+             os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if d]
+    apps = {}
+    for d in dirs:
+        try:
+            files = sorted(d.rglob("*.desktop"))
+        except OSError:
+            continue
+        for f in files:
+            fid = str(f.relative_to(d)).replace("/", "-")
+            if fid in apps:
+                continue  # an earlier dir (the user's own) wins
+            name, show, in_entry = None, True, False
+            try:
+                for line in f.read_text(errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("["):
+                        in_entry = line == "[Desktop Entry]"
+                        continue
+                    if not in_entry:
+                        continue
+                    if line.startswith("Name=") and name is None:
+                        name = line[5:]
+                    elif line in ("NoDisplay=true", "Hidden=true") or (
+                            line.startswith("Type=") and line != "Type=Application"):
+                        show = False
+            except OSError:
+                continue
+            apps[fid] = (name, show)
+    return sorted(((fid, n) for fid, (n, show) in apps.items() if show and n), key=lambda a: a[1].lower())
+
+
+def _kglobalaccel():
+    import dbus
+    return dbus.Interface(dbus.SessionBus().get_object("org.kde.kglobalaccel", "/kglobalaccel"),
+                          "org.kde.KGlobalAccel")
+
+
+def _set_launch_shortcut(app, name, qt_key):
+    """Bind (qt_key) or unbind (None) KDE's "launch" shortcut for the app's desktop file."""
+    import dbus
+    ka = _kglobalaccel()
+    aid = [app, "_launch", name or app, name or app]
+    ka.doRegister(aid)
+    keys = [dbus.Struct([dbus.Array([qt_key], signature="i")])] if qt_key else []
+    # 2 | 4 = SetPresent | NoAutoloading: take these keys as given (an empty list clears),
+    # not whatever KDE has saved for the action.
+    ka.setShortcutKeys(aid, dbus.Array(keys, signature="(ai)"), dbus.UInt32(6))
+
+
+def apply_keys(keys, previous=None) -> str:
+    """Install the remap (through the root helper, only when it changes) and set KDE's
+    launch shortcuts. `previous` is the saved setting before, so an app that no longer
+    has a key loses its shortcut. Returns a short summary."""
+    keys = normalize_keys(keys)
+    previous = normalize_keys(previous or {})
+    done = []
+    want = wanted_keymap(keys)
+    if want != installed_keymap():
+        helper = keymap_helper()
+        if helper is None:
+            raise KbdLightError("the key remap helper isn't installed (the package or system-install.sh)")
+        if DRY_RUN:
+            print(f"[dry-run] sudo -n {helper} {' '.join(want)}", file=sys.stderr)
+        else:
+            r = _run(["sudo", "-n", helper, *want], timeout=30)
+            if r.returncode != 0:
+                raise KbdLightError("couldn't remap the keys: " + ((r.stderr or r.stdout).strip() or
+                                    "sudo needs the legion7a sudoers rule for legion7a-keymap"))
+        done.append("keys remapped")
+    names = dict(desktop_apps())
+    try:
+        for k in EXTRA_KEYS:
+            old, new = previous[k]["app"], keys[k]["app"]
+            if old and old != new and not DRY_RUN:
+                _set_launch_shortcut(old, names.get(old), None)
+            if new and not DRY_RUN:
+                _set_launch_shortcut(new, names.get(new), LAUNCH_QT[k])
+            if new:
+                done.append(f"{EXTRA_KEY_LABELS[k]} opens {names.get(new, new)}")
+    except Exception as e:  # dbus errors: no KDE session
+        raise KbdLightError(f"couldn't set the KDE shortcut: {e}") from None
+    return "; ".join(done) if done else "already in force"

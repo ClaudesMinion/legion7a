@@ -443,7 +443,7 @@ class KeyboardPreview(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.on, self.builtin, self.color, self.level, self.levels = True, False, QColor("#6d5dfc"), 8, 8
-        self.setMinimumHeight(230)
+        self.setMinimumHeight(180)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def set_state(self, on, builtin, color, level, levels=8):

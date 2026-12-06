@@ -2,7 +2,7 @@ _steps() {
   cat <<'MSG'
 ==> Legion 7a is for the Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max) only.
 ==> Finish the setup:
-  1. Passwordless ryzenadj / cpupower for the wheel group (read it first):
+  1. Passwordless ryzenadj, cpupower and the key remap helper for wheel (read it first):
        sudo install -m440 /usr/share/legion7a/sudoers.example /etc/sudoers.d/legion7a
        sudo visudo -c
   2. Point power-profiles at the legion-* tuned profiles:
