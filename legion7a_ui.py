@@ -431,19 +431,30 @@ class LevelBars(QWidget):
 class KeyboardPreview(QWidget):
     """A drawn keyboard that glows in the profile's colour and brightness."""
 
+    # Key positions measured off a photo of the 15ASH11 keyboard, in its pixels:
+    # each row is (top, bottom, [(left, right), ...]).
+    SPAN = (36, 727, 76, 374)
     ROWS = [
-        (0.62, [1] * 15),
-        (1, [1] * 13 + [2]),
-        (1, [1.5] + [1] * 12 + [1.5]),
-        (1, [1.75] + [1] * 11 + [2.25]),
-        (1, [2.25] + [1] * 10 + [2.75]),
-        (1, [1.25, 1.25, 1.25, 5.75, 1.25, 1.25, 1, 1, 1]),
+        (76, 102, [(36, 77), (84, 119), (125, 160), (166, 202), (208, 244), (257, 292), (298, 334),
+                   (340, 376), (382, 418), (430, 465), (472, 507), (513, 548), (555, 590),
+                   (601, 639), (645, 683), (688, 727)]),
+        (109, 150, [(36, 77), (84, 126), (132, 174), (180, 222), (228, 269), (276, 317), (323, 365),
+                    (371, 413), (419, 461), (467, 509), (514, 556), (562, 604), (610, 652), (658, 727)]),
+        (156, 196, [(36, 102), (109, 150), (156, 198), (204, 246), (252, 294), (299, 341), (347, 389),
+                    (395, 437), (443, 484), (490, 532), (538, 580), (586, 628), (634, 676), (682, 727)]),
+        (202, 243, [(36, 114), (121, 162), (168, 210), (216, 258), (264, 306), (312, 353), (359, 401),
+                    (407, 449), (455, 497), (502, 545), (550, 592), (598, 640), (647, 727)]),
+        (249, 290, [(36, 138), (146, 187), (193, 235), (241, 282), (289, 330), (336, 378), (384, 426),
+                    (432, 474), (480, 521), (527, 569), (575, 617), (625, 727)]),
+        (295, 336, [(36, 90), (98, 139), (146, 187), (193, 235), (241, 473), (480, 521), (528, 569)]),
+        (295, 328, [(578, 618), (632, 673), (682, 727)]),
+        (335, 374, [(578, 618), (632, 673), (682, 727)]),
     ]
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.on, self.builtin, self.color, self.level, self.levels = True, False, QColor("#6d5dfc"), 8, 8
-        self.setMinimumHeight(180)
+        self.setMinimumHeight(240)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def set_state(self, on, builtin, color, level, levels=8):
@@ -454,29 +465,28 @@ class KeyboardPreview(QWidget):
     def paintEvent(self, _ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        deck = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        # The keys keep the real keyboard's proportions, centred on a deck that fits them.
+        pad = 16
+        x0, x1, y0, y1 = self.SPAN
+        s = min((self.width() - 2 * pad - 1) / (x1 - x0), (self.height() - 2 * pad - 1) / (y1 - y0))
+        kw, kh = (x1 - x0) * s, (y1 - y0) * s
+        inner = QRectF((self.width() - kw) / 2, (self.height() - kh) / 2, kw, kh)
+        deck = inner.adjusted(-pad, -pad, pad, pad)
         p.setPen(QPen(QColor("#1c2230"), 1))
         p.setBrush(QColor("#0a0c12"))
         p.drawRoundedRect(deck, 16, 16)
-        pad, gap = 16, 6
-        inner = deck.adjusted(pad, pad, -pad, -pad)
-        units = sum(h for h, _ in self.ROWS)
-        unit_h = (inner.height() - gap * (len(self.ROWS) - 1)) / units
+        sx = sy = s
         frac = self.level / self.levels
-        y = inner.top()
-        for ri, (hu, widths) in enumerate(self.ROWS):
-            kh = hu * unit_h
-            total = sum(widths)
-            unit_w = (inner.width() - gap * (len(widths) - 1)) / total
-            x = inner.left()
-            for w in widths:
-                kw = w * unit_w
-                r = QRectF(x, y, kw, kh)
-                mid = (x + kw / 2 - inner.left()) / inner.width()
+        for ri, (top, bottom, keys) in enumerate(self.ROWS):
+            for key in keys:
+                left, right = key
+                r = QRectF(inner.left() + (left - x0) * sx, inner.top() + (top - y0) * sy,
+                           (right - left) * sx, (bottom - top) * sy)
+                mid = (r.center().x() - inner.left()) / inner.width()
                 if not self.on:
                     fill, glow = QColor("#1a1f2b"), None
                 elif self.builtin:
-                    hue = int(190 + mid * 150 + ri * 6) % 360
+                    hue = int(190 + mid * 150 + min(ri, 5) * 6) % 360
                     fill = QColor.fromHsl(hue, 230, int(255 * (0.30 + 0.30 * frac)))
                     glow = QColor.fromHsl(hue, 230, 140)
                 else:
@@ -493,9 +503,6 @@ class KeyboardPreview(QWidget):
                 p.drawRoundedRect(r, 6, 6)
                 p.setBrush(QColor(0, 0, 0, 70))
                 p.drawRect(QRectF(r.left() + 3, r.bottom() - 2, r.width() - 6, 2))
-                x += kw + gap
-            y += kh + gap
-
 
 class ModeCard(QPushButton):
     """A large checkable button: icon tile, name, one-line description and an optional badge."""
