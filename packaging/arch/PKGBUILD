@@ -67,7 +67,10 @@ package() {
   done
   # ppd.conf belongs to tuned-ppd, so it's shipped as an example, not installed over.
   install -Dm644 tuned/ppd.conf "$pkgdir/usr/share/$_name/ppd.conf"
+  # Installed to /etc/sudoers.d/legion7a by legion7a.install (checked with visudo first).
   install -Dm644 packaging/sudoers.example "$pkgdir/usr/share/$_name/sudoers.example"
+  # Passwordless CPU scheduler switching for wheel.
+  install -Dm644 packaging/50-legion7a.rules -t "$pkgdir/usr/share/polkit-1/rules.d/"
   # Plain Arch has no CachyOS tuned profiles: this points ours at stock ones.
   install -Dm755 tuned/fit-base.sh "$pkgdir/usr/share/$_name/fit-base.sh"
 

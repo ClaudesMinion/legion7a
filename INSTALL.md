@@ -140,8 +140,10 @@ cd legion7a/packaging/arch
 makepkg -si
 ```
 
-Then follow the steps the package prints: the sudoers rule, tuned's `ppd.conf`,
-and starting the user service.
+The package sets up passwordless settings changes for `wheel` by itself
+(`/etc/sudoers.d/legion7a`, checked with `visudo` first, and a polkit rule for
+the CPU scheduler). Then follow the steps it prints: tuned's `ppd.conf` and
+starting the user service.
 
 ### Every other distro: from the checkout
 
@@ -149,7 +151,7 @@ and starting the user service.
 git clone https://github.com/ClaudesMinion/legion7a.git
 cd legion7a
 ./install.sh                          # app, CLI, user service, launcher (as yourself)
-sudo ./system-install.sh --sudoers    # udev rules, tuned profiles, sudoers rule
+sudo ./system-install.sh              # udev rules, tuned profiles, sudoers + polkit rules
 systemctl --user restart kbdlightd
 ```
 
@@ -163,11 +165,13 @@ What `system-install.sh` does as root:
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.
-- With `--sudoers`, writes `/etc/sudoers.d/legion7a`. It lets the admin group
-  run `ryzenadj`, `cpupower` and the key remap helper without a password, and
-  nothing else. Leave
-  `--sudoers` out if you'd rather write that rule yourself; see
-  `packaging/sudoers.example`.
+- Writes `/etc/sudoers.d/legion7a` (checked with `visudo` first). It lets the
+  admin group run `ryzenadj`, `cpupower`, `scxctl` and the key remap helper
+  without a password, and nothing else.
+- Writes `/etc/polkit-1/rules.d/50-legion7a.rules`, so the admin group can
+  switch the CPU scheduler without a password.
+- With `--no-sudoers`, skips those two; see `packaging/sudoers.example` and
+  `packaging/50-legion7a.rules` to write them yourself.
 
 Your user must be in that admin group. Log out and back in after adding it.
 
@@ -199,6 +203,7 @@ rm ~/.local/bin/kbdlight ~/.local/bin/kbdlight-gui ~/.local/bin/kbdlightd
 rm ~/.config/systemd/user/kbdlightd.service ~/.local/share/applications/legion7a.desktop
 sudo rm /etc/udev/rules.d/7[012]-*legion7a*.rules /etc/udev/rules.d/70-kbdlight.rules
 sudo rm -r /etc/tuned/profiles/legion-* /etc/sudoers.d/legion7a /usr/local/lib/legion7a
+sudo rm -f /etc/polkit-1/rules.d/50-legion7a.rules
 sudo rm -f /etc/udev/hwdb.d/90-legion7a-keys.hwdb && sudo systemd-hwdb update
 sudo mv /etc/tuned/ppd.conf.orig /etc/tuned/ppd.conf && sudo systemctl restart tuned tuned-ppd
 ```

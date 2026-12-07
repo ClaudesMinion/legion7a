@@ -171,7 +171,7 @@ On other distros, from the checkout, after installing the dependencies:
 
 ```sh
 ./install.sh                          # app, CLI, user service, launcher (as yourself)
-sudo ./system-install.sh --sudoers    # udev rules, tuned profiles, sudoers rule
+sudo ./system-install.sh              # udev rules, tuned profiles, sudoers + polkit rules
 systemctl --user restart kbdlightd
 ```
 
@@ -190,7 +190,7 @@ systemctl --user restart kbdlightd
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
 | `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits, the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
-| `packaging/` | Arch PKGBUILD and the sudoers example (ryzenadj, cpupower, legion7a-keymap) |
+| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap) and the polkit rule for the CPU scheduler |
 
 ## Licence
 
