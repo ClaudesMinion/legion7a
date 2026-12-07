@@ -1,15 +1,14 @@
 _steps() {
   cat <<'MSG'
 ==> Legion 7a is for the Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max) only.
+==> Settings changes need no password: /etc/sudoers.d/legion7a lets wheel run
+    ryzenadj, cpupower, scxctl and the key remap helper (see that file).
 ==> Finish the setup:
-  1. Passwordless ryzenadj, cpupower and the key remap helper for wheel (read it first):
-       sudo install -m440 /usr/share/legion7a/sudoers.example /etc/sudoers.d/legion7a
-       sudo visudo -c
-  2. Point power-profiles at the legion-* tuned profiles:
+  1. Point power-profiles at the legion-* tuned profiles:
        sudo cp /etc/tuned/ppd.conf /etc/tuned/ppd.conf.orig
        sudo cp /usr/share/legion7a/ppd.conf /etc/tuned/ppd.conf
        sudo systemctl restart tuned tuned-ppd
-  3. Start the service (as yourself, not root):
+  2. Start the service (as yourself, not root):
        systemctl --user enable --now kbdlightd
 MSG
 }
@@ -25,19 +24,37 @@ _fit_tuned() {
   sh /usr/share/legion7a/fit-base.sh || true
 }
 
+# The sudoers rule: written (and kept current) from the packaged copy, only if visudo accepts it.
+_sudoers() {
+  local src=/usr/share/legion7a/sudoers.example dst=/etc/sudoers.d/legion7a tmp
+  getent group wheel >/dev/null || { echo "==> No wheel group: skipped $dst"; return 0; }
+  tmp=$(mktemp) || return 0
+  cp "$src" "$tmp"
+  if visudo -cf "$tmp" >/dev/null 2>&1; then
+    install -m440 -o root -g root "$tmp" "$dst"
+  else
+    echo "==> The sudoers rule did not validate; $dst not written" >&2
+  fi
+  rm -f "$tmp"
+}
+
 post_install() {
+  _sudoers
   _reload_udev
   _fit_tuned
   _steps
 }
 
 post_upgrade() {
+  _sudoers
   _reload_udev
   _fit_tuned
   echo "==> Restart the service to load the new version: systemctl --user restart kbdlightd"
 }
 
 pre_remove() {
+  # Our sudoers rule (recognised by its header), not one written by hand.
+  grep -q '^# Legion 7a:' /etc/sudoers.d/legion7a 2>/dev/null && rm -f /etc/sudoers.d/legion7a
   # Copies fit-base.sh wrote to /etc (plain Arch only); hand-made files are kept.
   for f in /etc/tuned/profiles/legion-*/tuned.conf; do
     [ -f "$f" ] && grep -q '^# legion7a: base profile fitted' "$f" && rm -f "$f" && rmdir "${f%/*}" 2>/dev/null
@@ -46,5 +63,5 @@ pre_remove() {
 }
 
 post_remove() {
-  echo "==> If you installed them, remove /etc/sudoers.d/legion7a and restore /etc/tuned/ppd.conf.orig"
+  echo "==> If you replaced it, restore /etc/tuned/ppd.conf from /etc/tuned/ppd.conf.orig"
 }
