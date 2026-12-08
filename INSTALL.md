@@ -31,7 +31,7 @@ the app relies on are there:
 ```sh
 cat /sys/class/platform-profile/*/name     # should list lenovo-wmi-gamezone
 ls /sys/class/firmware-attributes/         # should list lenovo-wmi-other-0
-grep -l lenovo_wmi_other /sys/class/hwmon/*/name   # fan control (Custom mode)
+grep -l lenovo_wmi_other /sys/class/hwmon/*/name   # fan control (Extreme mode)
 ```
 
 If the first two are missing, update the kernel first. If only the fan check
@@ -158,7 +158,7 @@ systemctl --user restart kbdlightd
 What `system-install.sh` does as root:
 - Installs the udev rules into `/etc/udev/rules.d`. They give your admin group
   (`wheel`, or `sudo` on Debian and Ubuntu) access to the firmware power modes,
-  Custom mode's power limits, the fan speed, the GPU settings, the battery
+  the fan speed, the GPU settings, the battery
   charge mode, Fn lock, Always-on USB and the camera switch.
 - Installs the key remap helper as `/usr/local/lib/legion7a/legion7a-keymap`
   (root-owned). It only writes `/etc/udev/hwdb.d/90-legion7a-keys.hwdb`.
@@ -183,7 +183,7 @@ Your user must be in that admin group. Log out and back in after adding it.
 ```sh
 kbdlight status   # laptop model, BIOS, keyboard access, power mode
 kbdlight tune     # per-mode tuning
-kbdlight fan      # Custom mode fan curve and the fans now
+kbdlight fan      # Extreme mode fan curve and the fans now
 ```
 
 Then open **Legion 7a** from the application menu.

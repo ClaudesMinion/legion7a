@@ -133,9 +133,9 @@ class ProfileEditor(QWidget):
     def _refresh(self):
         lv = self.slider.value()
         self.bri_label.setText(f"{lv}/{core.BRIGHTNESS_LEVELS} ({core.level_to_percent(lv)}%)")
-        custom = not self.builtin.isChecked()
-        self.enabled.setEnabled(custom)
-        on = custom and self.enabled.isChecked()
+        own = not self.builtin.isChecked()
+        self.enabled.setEnabled(own)
+        on = own and self.enabled.isChecked()
         for w in (self.hex, self.slider):
             w.setEnabled(on)
         p = self.profile()
@@ -171,8 +171,7 @@ class PowerPage(QWidget):
         "power-saver": "Lowest power draw, quiet fans, longest battery life.",
         "balanced": "The firmware picks the limits for everyday work.",
         "performance": "Higher limits for long loads, set by the firmware.",
-        core.EXTREME: "Firmware max-power, plus your own limits.",
-        core.CUSTOM: "Your own fixed power limits and fan curve.",
+        core.EXTREME: "Firmware max-power, plus your own limits and fan curve.",
     }
 
     def __init__(self):
@@ -185,7 +184,7 @@ class PowerPage(QWidget):
             self.group.addButton(b)
             self.buttons[mode] = b
             b.clicked.connect(lambda _=False, m=mode: self._set(m))
-        for mode in core.SPECIAL_MODES:  # Extreme, Custom
+        for mode in core.SPECIAL_MODES:  # Extreme
             if not core.special_supported(mode):
                 continue
             b = ui.ModeCard(mode, core.TUNING_LABELS[mode], self.DESCRIPTIONS[mode], "180W ONLY")
@@ -239,8 +238,8 @@ class PowerPage(QWidget):
         sl.setSpacing(10)
         note = ui.set_role(QLabel(
             "Fn+Q also switches these modes, and KDE's power menu, powerprofilesctl and tuned "
-            "follow along. Extreme and Custom (both purple on the Fn+Q light) show as Performance "
-            "in KDE and powerprofilesctl. Fn+Q doesn't select Custom."), "muted")
+            "follow along. Extreme (purple on the Fn+Q light) shows as Performance in KDE and "
+            "powerprofilesctl."), "muted")
         note.setWordWrap(True)
         sl.addWidget(note)
         for text in ("Fn+Q and its light", "KDE power menu", "powerprofilesctl", "tuned"):
@@ -332,11 +331,6 @@ class PowerPage(QWidget):
                 tips[core.EXTREME] = "Install 71-legion7a-extreme.rules to enable"
             elif on_ac:
                 allowed.append(core.EXTREME)
-        if core.CUSTOM in self.buttons:
-            if not core.custom_available():
-                tips[core.CUSTOM] = "Install the udev rules with system-install.sh to enable"
-            elif on_ac:
-                allowed.append(core.CUSTOM)
         try:
             shown = core.effective_mode()
         except core.KbdLightError:
@@ -488,6 +482,7 @@ class ModeTuningEditor(QWidget):
         limits = QGroupBox("Power limits: firmware always overrides" if locked
                            else "Power limits (CPU + GPU share these)")
         lf = QFormLayout(limits)
+        lf.addRow(self.enabled)  # the switch for these limits sits in their card
         self.limits = {}
         for k in core.LIMIT_KEYS:
             lo, hi = core.limit_range(k, source, mode)
@@ -496,10 +491,7 @@ class ModeTuningEditor(QWidget):
             lf.addRow(core.LIMIT_LABELS[k], w)
         s, sl, f = core.FIRMWARE_LIMITS[mode]
         if mode in core.LIMITS_LOCKED:
-            note = "Use Custom mode for fixed limits."
-        elif mode == core.CUSTOM:
-            note = ("Custom mode's limits are set through Lenovo's own firmware settings "
-                    "and hold under load.")
+            note = "Use Extreme mode for fixed limits."
         else:
             where = "" if source == "ac" else " (measured on AC)"
             note = f"Firmware default{where}: {s} / {sl} / {f} W."
@@ -509,13 +501,11 @@ class ModeTuningEditor(QWidget):
         if locked:
             self.enabled.setEnabled(False)
             limits.setEnabled(False)  # greys the title, labels and note too
-        elif mode == core.CUSTOM:
-            self.enabled.hide()  # Custom always uses its limits
 
-        # Custom only: CPU temperature limit, always in force (firmware default 100 C).
+        # Extreme only: CPU temperature limit, always in force (firmware default 100 C).
         self.temp = None
         temp_box = None
-        if mode == core.CUSTOM:
+        if mode == core.EXTREME:
             # A slim card: the name sits on the slider's row instead of as a title above it.
             temp_box = QGroupBox()
             temp_box.setProperty("compact", True)
@@ -608,10 +598,10 @@ class ModeTuningEditor(QWidget):
         cf.addRow(self.max_clock_on)
         cf.addRow("Maximum clock", self.max_clock)
 
-        # The four cards in an even 2 x 2 grid (equal stretch: equal sizes), Custom's
+        # The four cards in an even 2 x 2 grid (equal stretch: equal sizes), Extreme's
         # temperature limit across the bottom.
         grid = QGridLayout()
-        grid.setSpacing(18)
+        grid.setSpacing(14)
         grid.addWidget(limits, 0, 0)
         grid.addWidget(uv, 0, 1)
         grid.addWidget(gpu, 1, 0)
@@ -625,7 +615,6 @@ class ModeTuningEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(16)
-        layout.addWidget(self.enabled)
         layout.addLayout(grid, 1)
         self.set_tuning(tuning)
 
@@ -851,8 +840,6 @@ class TuningPage(QWidget):
         allowed = list(core.available_power_modes())
         if core.on_ac_power() and core.extreme_writable():
             allowed.append(core.EXTREME)
-        if core.on_ac_power() and core.custom_available():
-            allowed.append(core.CUSTOM)
         return allowed
 
     def mode_changed(self, *_):
@@ -974,7 +961,7 @@ class TuningPage(QWidget):
             core.select_mode(mode)
             self._show_status(f"Saved. Switched to {label}; its tuning is applied once the mode settles.")
             return
-        # Extreme / Custom wait for tuned, so run them in the background like the Power mode tab.
+        # Extreme waits for tuned, so run it in the background like the Power mode tab.
         self._proc = QProcess(self)
         self._proc.finished.connect(lambda code, _s, m=mode: self._switch_done(code, m))
         cli = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kbdlight")
@@ -1233,7 +1220,7 @@ class FanCurveEditor(QWidget):
 
 
 class FanPage(QWidget):
-    """Fan curve for Custom mode, run by the service while Custom is active."""
+    """Fan curve for Extreme mode, run by the service while Extreme is active."""
 
     def __init__(self):
         super().__init__()
@@ -1243,7 +1230,7 @@ class FanPage(QWidget):
             body = QTabWidget()
             for m, ed in self.editors.items():
                 body.addTab(ed, core.TUNING_LABELS[m])
-        else:  # just Custom today: its editor alone (a hidden tab bar still takes height)
+        else:  # just Extreme today: its editor alone (a hidden tab bar still takes height)
             body = next(iter(self.editors.values()))
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
@@ -1286,7 +1273,7 @@ class FanPage(QWidget):
             mode = "?"
         who = f"curve, target {target} RPM" if target else "firmware"
         perm = "" if core.fan_writable() else (" <b>The fan can't be set yet:</b> the "
-                                               "72-legion7a-custom.rules udev rule isn't installed.")
+                                               "72-legion7a-settings.rules udev rule isn't installed.")
         self.status.setText(f"Current mode: <b>{mode}</b>. CPU <b>{temp:.0f} °C</b>, fans "
                             f"<b>{speed} RPM</b> ({who}).{perm} {extra}")
 
@@ -1959,7 +1946,7 @@ class Window(QWidget):
     PAGES = (
         ("power", "Power mode", "Pick how the laptop balances speed, heat and battery."),
         ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
-        ("fan", "Fan Control", "One curve from CPU temperature to fan speed, used in Custom mode."),
+        ("fan", "Fan Control", "One curve from CPU temperature to fan speed, used in Extreme mode."),
         ("display", "Display", "Screen and brightness settings for AC and battery, switched automatically when you plug in or unplug."),
         ("keyboard", "Keyboard", "Backlight colour and brightness for AC and battery, and the two keys beside the up arrow."),
         ("system", "System", "Firmware settings Linux can change, kept after a restart, and the way into the BIOS setup."),

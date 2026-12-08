@@ -14,10 +14,10 @@
                     (default: the current power source; battery has power-saver and balanced only)
   kbdlight tune apply [MODE]       apply tuning now (default: current mode, current power source)
   kbdlight tune verify [STEPS]     measure that a CO offset really lowers core voltage (default -10)
-  kbdlight fan                     show the Custom mode fan curve and the fan now
+  kbdlight fan                     show the Extreme mode fan curve and the fan now
   kbdlight fan set [--on|--off] [--smooth 1-10] [--point N TEMP RPM]...
-                                   edit the Custom mode fan curve (points 1-4)
-  kbdlight power [MODE]            show or set power mode (power-saver|balanced|performance|extreme|custom)
+                                   edit the Extreme mode fan curve (points 1-4)
+  kbdlight power [MODE]            show or set power mode (power-saver|balanced|performance|extreme)
   kbdlight charge [MODE]           show or set the battery charge mode (standard|rapid|conservation)
   kbdlight system [--fn-lock on|off] [--usb-charging on|off]
                                    show or set Fn lock and Always-on USB
@@ -60,7 +60,7 @@ def main():
     tg.add_argument("--off", dest="enabled", action="store_const", const=False)
     for k in core.LIMIT_KEYS:
         ts.add_argument(f"--{k}", type=int)
-    ts.add_argument("--temp-limit", type=int, metavar="C", help="Custom only: CPU temperature limit, 60-100 C")
+    ts.add_argument("--temp-limit", type=int, metavar="C", help="Extreme only: CPU temperature limit, 60-100 C")
     uvg = ts.add_mutually_exclusive_group()
     uvg.add_argument("--undervolt", type=int, help="Curve Optimizer count (-20..0); also switches undervolt on")
     uvg.add_argument("--no-undervolt", action="store_true")
@@ -86,7 +86,7 @@ def main():
     ta = tsub.add_parser("apply")
     ta.add_argument("mode", nargs="?", choices=list(core.TUNING_MODES))
 
-    fa = sub.add_parser("fan", help="Custom mode fan curve")
+    fa = sub.add_parser("fan", help="Extreme mode fan curve")
     fsub = fa.add_subparsers(dest="fan_cmd")
     fs = fsub.add_parser("set")
     fg = fs.add_mutually_exclusive_group()
@@ -147,8 +147,8 @@ def main():
                 if args.enabled is not None:
                     t["enabled"] = args.enabled
                 if args.temp_limit is not None:
-                    if args.mode != core.CUSTOM:
-                        raise ValueError("--temp-limit is only for custom")
+                    if args.mode != core.EXTREME:
+                        raise ValueError("--temp-limit is only for extreme")
                     t["temp_limit"] = args.temp_limit
                 if args.undervolt is not None:
                     t["undervolt_enabled"], t["undervolt"] = True, args.undervolt
@@ -201,7 +201,7 @@ def main():
                            f"  boost {'on' if t['boost'] else 'off'}")
                     clk += "  gpu " + (f"{t['gpu_min_clock']}-{t['gpu_max_clock']}" if t["gpu_level"] == "range"
                                        else t["gpu_level"])
-                    if m == core.CUSTOM:
+                    if m == core.EXTREME:
                         clk += f"  temp {t['temp_limit']} C"
                     print(f"  {core.TUNING_LABELS[m]:12} {state} {t['sustained']}/{t['slow']}/{t['fast']} W"
                           f"  undervolt {t['undervolt'] if t['undervolt_enabled'] else 'off':>3}  {clk}")
@@ -228,7 +228,7 @@ def main():
                 core.save_fan(f)
                 core.notify_service_fan()
                 f = core.load_fan()
-            print(f"Custom mode fan curve: {'on' if f['enabled'] else 'off'}, "
+            print(f"Extreme mode fan curve: {'on' if f['enabled'] else 'off'}, "
                   f"temperature averaged over {f['smooth']} s")
             for i, (temp, rpm) in enumerate(f["points"], 1):
                 print(f"  point {i}: {temp:3} °C -> {rpm} RPM")
@@ -236,7 +236,7 @@ def main():
             print(f"Now: CPU {core.cpu_temp():.0f} °C, fans {core.fan_speed()} RPM "
                   f"({f'curve, target {target} RPM' if target else 'firmware control'})")
             if not core.fan_writable():
-                print("Note: fan1_target isn't writable yet; install 72-legion7a-custom.rules")
+                print("Note: fan1_target isn't writable yet; install 72-legion7a-settings.rules")
         elif args.cmd == "power":
             if args.mode:
                 core.select_mode(args.mode)
@@ -255,7 +255,7 @@ def main():
             print(f"Battery charging: {core.CHARGE_LABELS.get(modes[1], modes[1])}"
                   + (f" (battery {bat[0]}%, {bat[1].lower()})" if bat else ""))
             if not core.charge_writable():
-                print("Note: the charge mode isn't writable yet; install 72-legion7a-custom.rules")
+                print("Note: the charge mode isn't writable yet; install 72-legion7a-settings.rules")
         elif args.cmd == "system":
             for name, value in (("fn_lock", args.fn_lock), ("usb_charging", args.usb_charging)):
                 if value:
