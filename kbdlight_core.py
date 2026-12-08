@@ -1571,6 +1571,8 @@ ABM_LEVELS = (0, 1, 2, 3, 4)
 SCX_MODES = ("auto", "gaming", "powersave", "lowlatency", "server")
 SCX_LABELS = {"auto": "Auto", "gaming": "Gaming", "powersave": "Power save",
               "lowlatency": "Low latency", "server": "Server"}
+SCX_DEFAULTS = "defaults"  # scx_state's mode when the scheduler runs with its own defaults
+SCX_LABELS[SCX_DEFAULTS] = "own defaults"
 DISPLAY_KEYS = ("refresh", "vrr", "hdr", "abm", "scx_sched", "scx_mode")
 DEFAULT_DISPLAY = {k: None for k in DISPLAY_KEYS}
 KDE_GROUPS = {"ac": "AC", "battery": "Battery"}
@@ -1687,7 +1689,21 @@ def scx_state():
     except KbdLightError:
         return None
     m = re.search(r"running (\S+) in (\S+) mode", r.stdout)
-    return (m.group(1).lower(), m.group(2).lower()) if m else None
+    if m:
+        return (m.group(1).lower(), m.group(2).lower())
+    # a mode the scheduler has no settings for: scxctl says "running EEVDF with its own defaults"
+    m = re.search(r"running (\S+) with its own defaults", r.stdout)
+    return (m.group(1).lower(), SCX_DEFAULTS) if m else None
+
+
+def scx_configured_modes(sched) -> list:
+    """The modes scx_loader has settings for, e.g. ["auto"]; others run with the scheduler's defaults."""
+    try:
+        r = _run(["scxctl", "modes", "--sched", sched], timeout=5)
+    except KbdLightError:
+        return []
+    m = re.search(r"\[(.*)\]", r.stdout)
+    return [x.strip().lower() for x in m.group(1).split(",") if x.strip()] if m else []
 
 
 def scx_schedulers() -> list:
@@ -1796,6 +1812,8 @@ def apply_display(source=None, brightness=False, profile=False) -> str:
         mode = d["scx_mode"] or (sx[1] if sx and sched == sx[0] else "auto")
         if sched is None:
             done.append("scheduler skipped (none running)")
+        elif sx == (sched, SCX_DEFAULTS) and mode not in scx_configured_modes(sched):
+            pass  # an unconfigured mode is the scheduler's defaults, already running
         elif sx != (sched, mode):
             cmd = ["switch" if sx else "start", "--sched", sched, "--mode", mode]
             if DRY_RUN:
