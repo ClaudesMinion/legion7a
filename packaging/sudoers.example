@@ -3,9 +3,11 @@
 # limit and undervolt; cpupower sets CPU boost and clock limits;
 # legion7a-keymap remaps the Page Up / Page Down keys (it accepts only a fixed
 # list of key names and writes only /etc/udev/hwdb.d/90-legion7a-keys.hwdb);
+# legion7a-bootnext takes no arguments and only sets UEFI BootNext to the
+# Windows Boot Manager entry, for the Restart into Windows button;
 # scxctl switches the CPU scheduler (the polkit rule normally covers that).
 #
 # The package installs this as /etc/sudoers.d/legion7a and removes it again on
 # uninstall. By hand:  sudo install -m440 sudoers.example /etc/sudoers.d/legion7a
 # then check:          sudo visudo -c
-%wheel ALL=(root) NOPASSWD: /usr/bin/ryzenadj, /usr/bin/cpupower, /usr/lib/legion7a/legion7a-keymap, /usr/bin/scxctl
+%wheel ALL=(root) NOPASSWD: /usr/bin/ryzenadj, /usr/bin/cpupower, /usr/lib/legion7a/legion7a-keymap, /usr/lib/legion7a/legion7a-bootnext, /usr/bin/scxctl

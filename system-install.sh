@@ -4,7 +4,8 @@
 #   sudo ./system-install.sh               udev rules, tuned profiles, and passwordless
 #                                          settings changes for the admin group:
 #                                          /etc/sudoers.d/legion7a (ryzenadj, cpupower,
-#                                          scxctl, the key remap helper) and a polkit
+#                                          scxctl, the key remap and Windows restart
+#                                          helpers) and a polkit
 #                                          rule for the CPU scheduler
 #   sudo ./system-install.sh --no-sudoers  the same without the sudoers and polkit rules
 set -e
@@ -23,8 +24,9 @@ udevadm control --reload
 udevadm trigger --subsystem-match=hidraw --subsystem-match=platform-profile --subsystem-match=firmware-attributes --subsystem-match=hwmon --subsystem-match=drm --subsystem-match=platform --subsystem-match=power_supply --action=add
 udevadm settle
 sh "$DIR/tuned/install.sh"
-# Root helper for the key remap: a root-owned copy, since sudo runs it.
+# Root helpers for the key remap and Restart into Windows: root-owned copies, since sudo runs them.
 install -Dm755 "$DIR/legion7a-keymap" /usr/local/lib/legion7a/legion7a-keymap
+install -Dm755 "$DIR/legion7a-bootnext" /usr/local/lib/legion7a/legion7a-bootnext
 
 if [ "$1" != "--no-sudoers" ]; then
     find_tool() {
@@ -33,7 +35,7 @@ if [ "$1" != "--no-sudoers" ]; then
         done
         echo "$1 not found; install it first" >&2; return 1
     }
-    TOOLS="$(find_tool ryzenadj), $(find_tool cpupower), /usr/local/lib/legion7a/legion7a-keymap"
+    TOOLS="$(find_tool ryzenadj), $(find_tool cpupower), /usr/local/lib/legion7a/legion7a-keymap, /usr/local/lib/legion7a/legion7a-bootnext"
     SCXCTL=$(find_tool scxctl 2>/dev/null) && TOOLS="$TOOLS, $SCXCTL"
     TMP=$(mktemp)
     sed -e "s#^%wheel ALL=(root) NOPASSWD: .*#%$GROUP ALL=(root) NOPASSWD: $TOOLS#" \

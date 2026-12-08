@@ -125,6 +125,10 @@ and Balanced only)
   battery, switched with the display settings.
 - Restart into BIOS setup, for the settings Linux can't change on this laptop
   (graphics memory size, virtualization, Secure Boot, boot options).
+- Restart into Windows, on dual-boot machines: sets the firmware's one-time next
+  start (UEFI BootNext) to Windows Boot Manager, so the restart after that comes
+  back to Linux. The button only appears when the firmware has a Windows Boot
+  Manager entry whose partition still exists (needs `efibootmgr`).
 
 **Keyboard lighting** (ITE 048d:c115, HID LampArray)
 - Colour by hex, 8 brightness steps, on/off, or hand back to the keyboard's own
@@ -181,6 +185,7 @@ systemctl --user restart kbdlightd
 |---|---|
 | `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Display, Keyboard, System pages) |
 | `legion7a-keymap` | Root helper (run through sudo) that remaps the two keys beside the up arrow |
+| `legion7a-bootnext` | Root helper (run through sudo) that sets Windows as the next start, once |
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
@@ -190,7 +195,7 @@ systemctl --user restart kbdlightd
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
 | `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits, the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
-| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap) and the polkit rule for the CPU scheduler |
+| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap, legion7a-bootnext) and the polkit rule for the CPU scheduler |
 
 ## Licence
 
