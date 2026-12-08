@@ -1345,10 +1345,22 @@ class SystemPage(QWidget):
         self.bios_button.setEnabled(core.firmware_setup_supported())
         if not self.bios_button.isEnabled():
             self.bios_button.setToolTip("This system can't restart into the firmware setup")
+        # The buttons in a column of their own, so they share one width.
+        buttons = QVBoxLayout()
+        buttons.setSpacing(10)
+        buttons.addWidget(self.bios_button)
         brow = QHBoxLayout()
-        brow.addWidget(self.bios_button)
+        brow.addLayout(buttons)
         brow.addStretch()
         bl.addLayout(brow)
+        # Only when the firmware has a Windows Boot Manager entry whose partition exists.
+        self.windows_button = None
+        if core.windows_boot_entry():
+            self.windows_button = QPushButton("Restart into Windows…")
+            self.windows_button.setToolTip("Starts Windows this once; the next restart comes back here")
+            self.windows_button.clicked.connect(self._windows)
+            buttons.addWidget(self.windows_button)
+            bios.setTitle("BIOS setup and Windows")
         bl.addStretch()
 
         # CPU scheduler (sched_ext) per power source, switched with the display settings.
@@ -1477,6 +1489,19 @@ class SystemPage(QWidget):
             return
         try:
             core.reboot_to_firmware()
+        except core.KbdLightError as e:
+            self.refresh(f"<b>Error:</b> {e}")
+
+    def _windows(self):
+        answer = QMessageBox.question(
+            self, "Restart into Windows",
+            "Restart now into Windows? Save your work first: open apps will close. "
+            "This is for one start only; the next restart comes back to Linux.",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            core.reboot_to_windows()
         except core.KbdLightError as e:
             self.refresh(f"<b>Error:</b> {e}")
 

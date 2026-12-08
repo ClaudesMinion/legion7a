@@ -1,0 +1,51 @@
+#!/usr/bin/python3 -I
+"""Make the next start (once) go straight to Windows Boot Manager.
+
+Run as root (the app calls it through sudo, then restarts):
+
+    legion7a-bootnext
+
+Takes no arguments. Finds the firmware's "Windows Boot Manager" entry whose
+boot partition still exists, and sets it as UEFI BootNext with efibootmgr. The
+firmware clears BootNext after that one start, so the boot order is untouched.
+Prints the entry number; exits 1 if there is no usable Windows entry.
+"""
+import os
+import re
+import subprocess
+import sys
+
+ENTRY = re.compile(r"^Boot([0-9A-Fa-f]{4})\*?\s+Windows Boot Manager\s+"
+                   r"HD\(\d+,GPT,([0-9A-Fa-f-]{36}),[^)]*\)/\\EFI\\Microsoft\\Boot\\bootmgfw\.efi",
+                   re.IGNORECASE)
+
+
+def efibootmgr():
+    for d in ("/usr/bin", "/usr/sbin", "/bin", "/sbin"):
+        p = os.path.join(d, "efibootmgr")
+        if os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def main(argv):
+    if argv:
+        print("usage: legion7a-bootnext  (no arguments)", file=sys.stderr)
+        return 2
+    tool = efibootmgr()
+    if tool is None or not os.path.isdir("/sys/firmware/efi"):
+        print("this system has no UEFI boot entries to use (or efibootmgr is missing)", file=sys.stderr)
+        return 1
+    out = subprocess.run([tool, "-v"], capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        m = ENTRY.match(line)
+        if m and os.path.exists(f"/dev/disk/by-partuuid/{m.group(2).lower()}"):
+            subprocess.run([tool, "-q", "-n", m.group(1)], check=True)
+            print(m.group(1))
+            return 0
+    print("no Windows Boot Manager entry with an existing boot partition", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

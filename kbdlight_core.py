@@ -1581,6 +1581,52 @@ def reboot_to_firmware():
         raise KbdLightError((r.stderr or r.stdout).strip() or "could not restart into the BIOS setup")
 
 
+WINDOWS_ENTRY = re.compile(r"^Boot([0-9A-Fa-f]{4})\*?\s+Windows Boot Manager\s+"
+                           r"HD\(\d+,GPT,([0-9A-Fa-f-]{36}),[^)]*\)/\\EFI\\Microsoft\\Boot\\bootmgfw\.efi",
+                           re.IGNORECASE)
+
+
+def windows_boot_entry():
+    """The firmware's Windows Boot Manager entry (e.g. "0001") if this is a UEFI
+    system with one whose boot partition still exists, else None. Same test as
+    legion7a-bootnext, which does the switching as root."""
+    import shutil
+    import subprocess
+    tool = shutil.which("efibootmgr") or next(
+        (p for p in ("/usr/bin/efibootmgr", "/usr/sbin/efibootmgr") if os.access(p, os.X_OK)), None)
+    if tool is None or not os.path.isdir("/sys/firmware/efi"):
+        return None
+    try:
+        out = subprocess.run([tool, "-v"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        m = WINDOWS_ENTRY.match(line)
+        if m and os.path.exists(f"/dev/disk/by-partuuid/{m.group(2).lower()}"):
+            return m.group(1)
+    return None
+
+
+def reboot_to_windows():
+    """Restart now, straight into Windows (this start only: UEFI BootNext)."""
+    import subprocess
+    helper = root_helper("legion7a-bootnext")
+    if helper is None:
+        raise KbdLightError("legion7a-bootnext isn't installed (the package or system-install.sh installs it)")
+    if DRY_RUN:
+        print(f"[dry-run] sudo -n {helper}; systemctl reboot", file=sys.stderr)
+        return
+    r = subprocess.run(["sudo", "-n", helper], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout).strip()
+        if "password" in msg:
+            msg = "sudo needs the legion7a sudoers rule for legion7a-bootnext"
+        raise KbdLightError(msg or "could not set Windows as the next start")
+    r = subprocess.run(["systemctl", "reboot"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise KbdLightError((r.stderr or r.stdout).strip() or "could not restart")
+
+
 def firmware_setup_supported() -> bool:
     """Can systemd restart straight into the BIOS setup on this machine?"""
     import subprocess
@@ -1901,13 +1947,17 @@ def save_keys(keys):
     tmp.replace(CONFIG_FILE)
 
 
-def keymap_helper():
-    """The root helper's path (root-owned, so sudo may run it), or None."""
+def root_helper(name):
+    """A root helper's path (root-owned, so sudo may run it), or None."""
     for d in KEYMAP_HELPER_DIRS:
-        p = os.path.join(d, "legion7a-keymap")
+        p = os.path.join(d, name)
         if os.access(p, os.X_OK):
             return p
     return None
+
+
+def keymap_helper():
+    return root_helper("legion7a-keymap")
 
 
 def installed_keymap() -> tuple:

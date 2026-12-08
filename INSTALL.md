@@ -162,11 +162,14 @@ What `system-install.sh` does as root:
   charge mode, Fn lock, Always-on USB and the camera switch.
 - Installs the key remap helper as `/usr/local/lib/legion7a/legion7a-keymap`
   (root-owned). It only writes `/etc/udev/hwdb.d/90-legion7a-keys.hwdb`.
+- Installs the Windows restart helper as `/usr/local/lib/legion7a/legion7a-bootnext`
+  (root-owned). It takes no arguments and only sets the firmware's one-time
+  next start (UEFI BootNext) to Windows Boot Manager.
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.
 - Writes `/etc/sudoers.d/legion7a` (checked with `visudo` first). It lets the
-  admin group run `ryzenadj`, `cpupower`, `scxctl` and the key remap helper
+  admin group run `ryzenadj`, `cpupower`, `scxctl` and the two helpers
   without a password, and nothing else.
 - Writes `/etc/polkit-1/rules.d/50-legion7a.rules`, so the admin group can
   switch the CPU scheduler without a password.
