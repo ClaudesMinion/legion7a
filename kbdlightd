@@ -21,7 +21,8 @@ disabled in the legion-* profiles.
 
 In Custom mode only, it runs the user's fan curve: every second it reads the CPU
 temperature and sets the fans to the curve's speed for the average of the last
-1-10 s of readings (the user's smoothing setting). That
+1-10 s of readings (the user's smoothing setting). If the fans keep running
+well above that speed for 30 s, it sends the speed again. That
 is the one timer it keeps; it runs only while Custom mode is active, and the
 fan goes back to firmware control whenever it stops (leaving Custom, suspend,
 service stop, errors).
@@ -68,6 +69,8 @@ class FanCurve:
         self.cfg = None
         self.cfg_mtime = None
         self.history = []       # recent temperature readings, one a second
+        self.high_for = 0       # seconds the fans have run well above what we asked
+        self.reasserted = False
 
     def active(self):
         return self.poll_id is not None
@@ -86,6 +89,8 @@ class FanCurve:
         if mode == core.CUSTOM and self._load()["enabled"]:
             self.start()
         else:
+            if mode == core.CUSTOM and not self.active():
+                log("fan curve is turned off in the settings: firmware controls the fan")
             self.stop()
 
     def start(self):
@@ -99,6 +104,7 @@ class FanCurve:
             return
         log("fan curve on (Custom mode)")
         self.history = []
+        self.high_for, self.reasserted = 0, False
         self.poll_id = self.GLib.timeout_add(core.FAN_POLL_MS, self._tick)
         self._tick()
 
@@ -115,6 +121,24 @@ class FanCurve:
         self.sent = None
         if was:
             log(f"fan curve off{f' ({reason})' if reason else ''}: firmware controls the fan")
+
+    def _check_obeyed(self, target):
+        """The firmware sometimes keeps the fans fast after it took them over (seen
+        after entering Custom mode), while still reporting our target as set. We
+        only write on a change, so ask again when the fans have run well above the
+        target for a while (longer than they take to spin down)."""
+        rpm = core.fan_speed()
+        if rpm is None or rpm <= target + core.FAN_STUCK_MARGIN:
+            self.high_for, self.reasserted = 0, False
+            return
+        self.high_for += 1
+        if self.high_for >= core.FAN_STUCK_S:
+            if not self.reasserted:  # once per episode, not every 30 s
+                log(f"fan curve: fans at {rpm} RPM for {core.FAN_STUCK_S} s, {target} RPM "
+                    "asked for: asking again")
+            self.reasserted = True
+            self.sent = core.set_fan_target(target)
+            self.high_for = 0
 
     def _tick(self):
         """One reading a second: average the last few seconds, set the curve's speed."""
@@ -133,6 +157,9 @@ class FanCurve:
             target = max(lo, min(hi, round(core.fan_curve_rpm(cfg["points"], temp) / step) * step))
             if target != self.sent:
                 self.sent = core.set_fan_target(target)
+                self.high_for = 0
+            else:
+                self._check_obeyed(target)
         except core.KbdLightError as e:
             log(f"fan curve failed: {e}")
             self.poll_id = None
