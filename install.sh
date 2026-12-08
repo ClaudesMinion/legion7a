@@ -26,7 +26,7 @@ gtk-update-icon-cache -q "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 systemctl --user daemon-reload
 systemctl --user enable --now kbdlightd.service
 
-if [ ! -f /etc/udev/rules.d/72-legion7a-custom.rules ] && [ ! -f /usr/lib/udev/rules.d/72-legion7a-custom.rules ]; then
+if [ ! -f /etc/udev/rules.d/72-legion7a-settings.rules ] && [ ! -f /usr/lib/udev/rules.d/72-legion7a-settings.rules ]; then
     echo
     echo "The system parts (udev rules, tuned profiles) need root. Run:"
     echo "  sudo \"$DIR/system-install.sh\""

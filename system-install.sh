@@ -16,7 +16,8 @@ if getent group wheel >/dev/null; then GROUP=wheel
 elif getent group sudo >/dev/null; then GROUP=sudo
 else echo "No wheel or sudo group found" >&2; exit 1; fi
 
-for r in 70-kbdlight.rules 71-legion7a-extreme.rules 72-legion7a-custom.rules; do
+rm -f /etc/udev/rules.d/72-legion7a-custom.rules  # its old name
+for r in 70-kbdlight.rules 71-legion7a-extreme.rules 72-legion7a-settings.rules; do
     sed "s/wheel/$GROUP/g" "$DIR/$r" > "/etc/udev/rules.d/$r"
     chmod 644 "/etc/udev/rules.d/$r"
 done

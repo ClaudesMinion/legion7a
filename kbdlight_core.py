@@ -418,8 +418,11 @@ FIRMWARE_TO_POWER_MODE = {
     "balanced-performance": "performance",
     "performance": "performance",
     "max-power": "performance",
-    "custom": "performance",  # Custom mode rides on performance, like Extreme
+    # The firmware's own "custom" profile isn't used by the app (it caps the chip at
+    # about 60 W whatever its limits say); kbdlightd moves the firmware off it.
+    "custom": "performance",
 }
+FIRMWARE_UNUSED = "custom"
 
 
 def lenovo_profile_path():
@@ -440,20 +443,9 @@ def lenovo_profile_path():
 
 EXTREME = "extreme"
 EXTREME_FIRMWARE = "max-power"
-# Custom mode: the firmware runs fixed power limits set through Lenovo's own
-# settings (no auto-tuning, unlike Balanced). Picked by hand only, AC only.
-CUSTOM = "custom"
-CUSTOM_FIRMWARE = "custom"
-SPECIAL_FIRMWARE = {EXTREME: EXTREME_FIRMWARE, CUSTOM: CUSTOM_FIRMWARE}
-LENOVO_ATTRS = Path("/sys/class/firmware-attributes/lenovo-wmi-other-0/attributes")
-LIMIT_ATTRS = {"sustained": "ppt_pl1_spl", "slow": "ppt_pl2_sppt", "fast": "ppt_pl3_fppt"}
-# Custom mode leaves the core current limits at low defaults (TDC 40 A, EDC 50 A),
-# which caps the GPU far below the power limits. Performance and Extreme both use
-# TDC 160 A / EDC 270 A, so Custom gets the same. Power-table fields 12 and 36.
-CUSTOM_CURRENT = {"tdc": 160, "edc": 270}
-CURRENT_FIELDS = {"tdc": 12, "edc": 36}
+SPECIAL_FIRMWARE = {EXTREME: EXTREME_FIRMWARE}
 # CPU temperature limit (Tctl, power-table field 18). Every firmware mode uses
-# 100 C; Custom lets you pick 60-100 C, sent with ryzenadj --tctl-temp.
+# 100 C; Extreme lets you pick 60-100 C, sent with ryzenadj --tctl-temp.
 TEMP_FIELD = 18
 TEMP_DEFAULT = 100
 TEMP_RANGE = (60, 100)
@@ -463,18 +455,6 @@ def live_temp_limit():
     try:
         b = Path("/sys/kernel/ryzen_smu_drv/pm_table").read_bytes()
         return round(struct.unpack_from(f"<{TEMP_FIELD + 1}f", b)[TEMP_FIELD])
-    except (OSError, struct.error):
-        return None
-CURRENT_FLAGS = {"tdc": "--vrm-current", "edc": "--vrmmax-current"}
-
-
-def live_current_limits():
-    """{"tdc": A, "edc": A} currently enforced by the SMU, or None."""
-    try:
-        b = Path("/sys/kernel/ryzen_smu_drv/pm_table").read_bytes()
-        n = max(CURRENT_FIELDS.values()) + 1
-        f = struct.unpack_from(f"<{n}f", b)
-        return {k: round(f[i]) for k, i in CURRENT_FIELDS.items()}
     except (OSError, struct.error):
         return None
 
@@ -510,51 +490,6 @@ def special_supported(mode) -> bool:
         return bool(path) and SPECIAL_FIRMWARE[mode] in (path.parent / "choices").read_text().split()
     except OSError:
         return False
-
-
-def custom_limits_writable() -> bool:
-    return all(os.access(LENOVO_ATTRS / a / "current_value", os.W_OK) for a in LIMIT_ATTRS.values())
-
-
-def custom_available() -> bool:
-    """Custom can be selected: firmware offers it, and we may write the profile and its limits."""
-    return special_supported(CUSTOM) and extreme_writable() and custom_limits_writable()
-
-
-def custom_active() -> bool:
-    return lenovo_profile() == CUSTOM_FIRMWARE
-
-
-def _attr(name, field, fallback):
-    try:
-        return int((LENOVO_ATTRS / name / field).read_text())
-    except (OSError, ValueError):
-        return fallback
-
-
-def custom_limits():
-    """(sustained, slow, fast) W set in Lenovo's custom-mode settings, or None."""
-    vals = [_attr(a, "current_value", None) for a in LIMIT_ATTRS.values()]
-    return None if None in vals else tuple(vals)
-
-
-def set_custom_limits(limits):
-    """Write Lenovo's custom-mode limits. Returns the attributes written."""
-    written = []
-    for (k, attr), v in zip(LIMIT_ATTRS.items(), limits):
-        path = LENOVO_ATTRS / attr / "current_value"
-        if DRY_RUN:
-            print(f"[dry-run] {attr} = {v}", file=sys.stderr)
-            written.append(f"{k} {v} W")
-            continue
-        try:
-            path.write_text(str(v))
-        except OSError as e:
-            raise KbdLightError(
-                f"could not set {attr}: {e} (install 72-legion7a-custom.rules, see system-install.sh)"
-            ) from None
-        written.append(f"{k} {v} W")
-    return written
 
 
 class _TunedWaiter:
@@ -600,7 +535,7 @@ def set_extreme():
 
 
 def set_special(mode):
-    """Switch to Extreme or Custom: both sit on top of power mode performance."""
+    """Switch to Extreme: it sits on top of power mode performance."""
     label = TUNING_LABELS[mode]
     if not special_supported(mode):
         raise KbdLightError(f"This firmware doesn't offer {label} mode")
@@ -622,10 +557,10 @@ def set_special(mode):
 # Optional power limits and undervolt per mode, applied with ryzenadj (passwordless
 # sudo is set up for it) on top of the firmware's own limits for that mode.
 
-TUNING_MODES = ("power-saver", "balanced", "performance", EXTREME, CUSTOM)
-TUNING_LABELS = {**POWER_MODE_LABELS, EXTREME: "Extreme", CUSTOM: "Custom"}
+TUNING_MODES = ("power-saver", "balanced", "performance", EXTREME)
+TUNING_LABELS = {**POWER_MODE_LABELS, EXTREME: "Extreme"}
 # The firmware keeps adjusting these modes' limits itself (auto-tuning), so the
-# app doesn't offer power limits for them; Custom mode is the way to fix limits.
+# app doesn't offer power limits for them; Extreme is the mode for fixed limits.
 LIMITS_LOCKED = ("balanced", "performance")
 
 # Measured from the SMU on AC (sustained, slow, fast) in watts.
@@ -634,7 +569,6 @@ FIRMWARE_LIMITS = {
     "balanced": (55, 70, 81),
     "performance": (85, 100, 115),
     EXTREME: (120, 140, 160),
-    CUSTOM: (85, 100, 115),  # Lenovo's custom-mode settings as first found
 }
 LIMIT_KEYS = ("sustained", "slow", "fast")
 LIMIT_LABELS = {"sustained": "Sustained (STAPM)", "slow": "Slow PPT", "fast": "Fast PPT"}
@@ -645,9 +579,6 @@ LIMIT_FLOOR = {"ac": 23, "battery": 15}
 
 
 def limit_range(key, source="ac", mode=None):
-    if mode == CUSTOM:  # Lenovo's own ranges for its custom-mode settings
-        lo, hi = {"sustained": (40, 125), "slow": (55, 145), "fast": (66, 165)}[key]
-        return _attr(LIMIT_ATTRS[key], "min_value", lo), _attr(LIMIT_ATTRS[key], "max_value", hi)
     return LIMIT_FLOOR[source], LIMIT_RANGES[key][1]
 UNDERVOLT_MIN = -20
 RYZENADJ_FLAGS = {"sustained": "--stapm-limit", "slow": "--slow-limit", "fast": "--fast-limit"}
@@ -798,11 +729,9 @@ def apply_gpu(t) -> list:
 
 def default_tuning(mode):
     s, sl, f = FIRMWARE_LIMITS[mode]
-    if mode == CUSTOM:
-        s, sl, f = custom_limits() or (s, sl, f)  # start from what Lenovo's settings hold
     # Defaults reproduce what the legion-* tuned profiles used to set.
-    fast = mode in ("performance", EXTREME, CUSTOM)
-    return {"enabled": mode == CUSTOM, "sustained": s, "slow": sl, "fast": f,
+    fast = mode in ("performance", EXTREME)
+    return {"enabled": False, "sustained": s, "slow": sl, "fast": f,
             "undervolt_enabled": False, "undervolt": 0, "temp_limit": TEMP_DEFAULT,
             "min_clock_enabled": fast, "min_clock": 1800,
             "max_clock_enabled": mode == "power-saver", "max_clock": 1800 if mode == "power-saver" else CLOCK_MAX_MHZ,
@@ -832,8 +761,6 @@ def normalize_tuning(mode, t, source="ac"):
     out["enabled"] = bool(out["enabled"])
     if mode in LIMITS_LOCKED:
         out["enabled"] = False  # the firmware won't hold limits in these modes
-    elif mode == CUSTOM:
-        out["enabled"] = True  # setting the limits is what Custom is for
     for k in LIMIT_KEYS:
         lo, hi = limit_range(k, source, mode)
         out[k] = max(lo, min(hi, int(out[k])))
@@ -864,7 +791,7 @@ def normalize_tuning(mode, t, source="ac"):
 SOURCES = ("ac", "battery")
 SOURCE_LABELS = {"ac": "AC power", "battery": "Battery"}
 SOURCE_MODES = {"ac": TUNING_MODES, "battery": ("power-saver", "balanced")}
-SPECIAL_MODES = (EXTREME, CUSTOM)
+SPECIAL_MODES = (EXTREME,)
 
 
 def current_source() -> str:
@@ -947,7 +874,7 @@ def forget_undervolt():
             pass
 
 
-# Custom limits we sent and that may still be in force ("s,sl,f"); cleared once the
+# Power limits we sent and that may still be in force ("s,sl,f"); cleared once the
 # firmware's own limits are put back. Also on /dev/shm, so a reboot clears it.
 LIMITS_RECORD = Path("/dev/shm/legion7a-limits")
 # Firmware limits seen right after each mode switch (before our tuning lands), so
@@ -968,7 +895,7 @@ def remember_firmware_limits(mode, source, limits):
         return
     try:
         if tuple(int(x) for x in LIMITS_RECORD.read_text().split(",")) == tuple(limits):
-            return  # still our own custom limits (the firmware didn't reset them)
+            return  # still our own limits (the firmware didn't reset them)
     except (OSError, ValueError):
         pass
     try:
@@ -983,7 +910,7 @@ def remember_firmware_limits(mode, source, limits):
         pass
 
 
-def custom_limits_sent() -> bool:
+def limits_sent() -> bool:
     return LIMITS_RECORD.exists()
 
 
@@ -1015,25 +942,18 @@ def tuning_command(mode, tuning=None, only_changed=False, source=None):
     t = tuning[mode]
     args = []
     target = None
-    if mode == CUSTOM:
-        # Custom's power limits go through Lenovo's settings, not ryzenadj; only
-        # the current limits it leaves low are raised here.
-        live = live_current_limits() if only_changed else None
-        for k, amps in CUSTOM_CURRENT.items():
-            if live and live[k] == amps:
-                continue
-            args.append(f"{CURRENT_FLAGS[k]}={amps * 1000}")
-    # Temperature limit: Custom's own; every other mode gets the firmware's 100 C
-    # back if a Custom limit is still in force.
-    temp = t["temp_limit"] if mode == CUSTOM else TEMP_DEFAULT
+    # Temperature limit: Extreme's own; every other mode gets the firmware's 100 C
+    # back if Extreme's is still in force.
+    temp = t["temp_limit"] if mode == EXTREME else TEMP_DEFAULT
     live_temp = live_temp_limit()
-    if (live_temp is not None and live_temp != temp) or (mode == CUSTOM and not only_changed):
+    if (live_temp is not None and live_temp != temp) or (mode == EXTREME and temp != TEMP_DEFAULT
+                                                         and not only_changed):
         args.append(f"--tctl-temp={temp}")
-    elif t["enabled"]:
+    if t["enabled"]:
         target = tuple(t[k] for k in LIMIT_KEYS)
-    elif custom_limits_sent() and mode not in LIMITS_LOCKED:
+    elif limits_sent() and mode not in LIMITS_LOCKED:
         # Override turned off: put the firmware's own limits for this mode back
-        # instead of leaving our last custom ones in force.
+        # instead of leaving the last ones we sent in force.
         target = firmware_limits(mode, source or current_source())
     if target:
         live = live_limits() if only_changed else None
@@ -1121,15 +1041,10 @@ def apply_tuning(mode=None) -> str:
             t = tuning[mode]
             CO_RECORD.write_text(str(undervolt_target(t)))
     t = tuning[mode]
-    if mode == CUSTOM:
-        want = tuple(t[k] for k in LIMIT_KEYS)
-        if live_limits() != want or custom_limits() != want or DRY_RUN:
-            done.append("custom limits " + "/".join(map(str, want)) + " W")
-            set_custom_limits(want)
-    elif not DRY_RUN:
+    if not DRY_RUN:
         if t["enabled"]:
             LIMITS_RECORD.write_text(",".join(str(t[k]) for k in LIMIT_KEYS))
-        elif custom_limits_sent():
+        elif limits_sent():
             LIMITS_RECORD.unlink(missing_ok=True)
             if mode not in LIMITS_LOCKED:
                 done.append("firmware limits restored")
@@ -1199,7 +1114,7 @@ def sync_firmware_to(mode: str):
         if current == target or target not in choices:
             continue
         if current in SPECIAL_FIRMWARE.values() and target == "performance":
-            continue  # Extreme / Custom sit on top of performance: leave them
+            continue  # Extreme sits on top of performance: leave it
         if DRY_RUN:
             print(f"[dry-run] {name}: {current} -> {target}", file=sys.stderr)
         else:
@@ -1229,15 +1144,15 @@ def select_mode(mode: str):
             raise KbdLightError(f"could not leave {fw}: {e}") from None
 
 
-# --- Fan curve (Custom mode only) -------------------------------------------
+# --- Fan curve (Extreme mode only) ------------------------------------------
 # The kernel's lenovo_wmi_other driver exposes the fans as one hwmon channel:
 # fan1_target takes an RPM (0 = firmware control), within fan1_min..fan1_max in
 # steps of fan1_div. The firmware lists one fan, but a target drives both fans
 # and overrides the firmware's own fan control (tested on the 15ASH11). The service drives fan1 from a 4-point curve while
-# Custom mode is active, and hands it back (0) whenever it stops.
+# Extreme mode is active, and hands it back (0) whenever it stops.
 
 FAN_HWMON_NAME = "lenovo_wmi_other"
-FAN_MODES = (CUSTOM,)
+FAN_MODES = (EXTREME,)
 FAN_POINTS = 4
 FAN_TEMP_RANGE = (30, 100)
 FAN_RPM_FALLBACK = (1700, 5700, 100)  # measured min / max / step, if the driver can't say
@@ -1399,15 +1314,17 @@ def fan_smoothed_temp(readings, seconds, points):
     return sum(window) / len(window)
 
 
-def load_fan(mode=CUSTOM):
+def load_fan(mode=EXTREME):
     try:
         raw = json.loads(CONFIG_FILE.read_text()).get("fan", {})
     except (FileNotFoundError, ValueError, OSError):
         raw = {}
+    if mode not in raw and len(raw) == 1:
+        return normalize_fan(next(iter(raw.values())))  # older settings: the one curve saved
     return normalize_fan(raw.get(mode))
 
 
-def save_fan(fan, mode=CUSTOM):
+def save_fan(fan, mode=EXTREME):
     try:
         data = json.loads(CONFIG_FILE.read_text())
     except (FileNotFoundError, ValueError, OSError):
@@ -1432,7 +1349,7 @@ def notify_service_fan():
 # --- Battery charging and firmware switches ---------------------------------
 # The battery's charge mode (Standard / Rapid charge / Conservation) and the
 # ideapad driver's Fn lock and Always-on USB. The firmware keeps all of them
-# across restarts. Writable by the admin group through 72-legion7a-custom.rules.
+# across restarts. Writable by the admin group through 72-legion7a-settings.rules.
 CHARGE_MODES = ("Standard", "Fast", "Long_Life")  # the kernel's names
 CHARGE_LABELS = {"Standard": "Standard", "Fast": "Rapid charge", "Long_Life": "Conservation"}
 CHARGE_NOTES = {

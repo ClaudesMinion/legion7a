@@ -1,4 +1,4 @@
-"""Look and feel for the Legion 7a window: the dark theme, icons and a few custom widgets.
+"""Look and feel for the Legion 7a window: the dark theme, icons and a few widgets of its own.
 
 Everything here is presentation only. The pages in kbdlight-gui keep all the logic.
 """
@@ -74,7 +74,7 @@ QGroupBox {{
     font-size: 12pt;
     font-weight: 600;
 }}
-QGroupBox[compact="true"] {{ padding: 14px 20px 14px 20px; }}
+QGroupBox[compact="true"] {{ padding: 10px 20px 10px 20px; }}
 QGroupBox QLabel[role="cardtitle"] {{ color: {TEXT}; font-size: 12pt; font-weight: 600; padding-right: 10px; }}
 QGroupBox::title {{
     subcontrol-origin: padding;
@@ -248,7 +248,6 @@ ICONS = {
     "balanced": '<path d="M12 3v18M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z"/>',
     "performance": '<path d="M12 14l4-4M3.5 18a10 10 0 1 1 17 0"/>',
     "extreme": '<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-6 0 2 1 3 3 3 0-3-2-6 0-9z"/>',
-    "custom": '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M16 4v4M10 10v4M18 16v4"/>',
     "check": '<path d="M5 12l5 5 9-10"/>',
     "system": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3'
               'M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',

@@ -19,12 +19,12 @@ Power mode changes from anywhere (KDE, plug/unplug, the app) are written to the
 firmware here, once, so the Fn+Q light follows; tuned's own firmware writes are
 disabled in the legion-* profiles.
 
-In Custom mode only, it runs the user's fan curve: every second it reads the CPU
+In Extreme mode only, it runs the user's fan curve: every second it reads the CPU
 temperature and sets the fans to the curve's speed for the average of the last
 1-10 s of readings (the user's smoothing setting). If the fans keep running
 well above that speed for 30 s, it sends the speed again. That
-is the one timer it keeps; it runs only while Custom mode is active, and the
-fan goes back to firmware control whenever it stops (leaving Custom, suspend,
+is the one timer it keeps; it runs only while Extreme mode is active, and the
+fan goes back to firmware control whenever it stops (leaving Extreme, suspend,
 service stop, errors).
 
 Display: a few seconds after a plug / unplug, and 10 s after start-up, it applies
@@ -60,7 +60,7 @@ def apply(reason):
 
 
 class FanCurve:
-    """Drives the fans from the Custom mode curve (one target sets both fans)."""
+    """Drives the fans from the Extreme mode curve (one target sets both fans)."""
 
     def __init__(self, GLib):
         self.GLib = GLib
@@ -81,15 +81,15 @@ class FanCurve:
         except OSError:
             mtime = None
         if self.cfg is None or mtime != self.cfg_mtime:
-            self.cfg, self.cfg_mtime = core.load_fan(core.CUSTOM), mtime
+            self.cfg, self.cfg_mtime = core.load_fan(core.EXTREME), mtime
         return self.cfg
 
     def update(self, mode):
         """Called after every settled mode change / tuning apply."""
-        if mode == core.CUSTOM and self._load()["enabled"]:
+        if mode == core.EXTREME and self._load()["enabled"]:
             self.start()
         else:
-            if mode == core.CUSTOM and not self.active():
+            if mode == core.EXTREME and not self.active():
                 log("fan curve is turned off in the settings: firmware controls the fan")
             self.stop()
 
@@ -100,9 +100,9 @@ class FanCurve:
             log("fan curve: no Lenovo fan control found")
             return
         if not core.fan_writable():
-            log("fan curve: fan1_target not writable (install 72-legion7a-custom.rules)")
+            log("fan curve: fan1_target not writable (install 72-legion7a-settings.rules)")
             return
-        log("fan curve on (Custom mode)")
+        log("fan curve on (Extreme mode)")
         self.history = []
         self.high_for, self.reasserted = 0, False
         self.poll_id = self.GLib.timeout_add(core.FAN_POLL_MS, self._tick)
@@ -124,7 +124,7 @@ class FanCurve:
 
     def _check_obeyed(self, target):
         """The firmware sometimes keeps the fans fast after it took them over (seen
-        after entering Custom mode), while still reporting our target as set. We
+        after a mode switch), while still reporting our target as set. We
         only write on a change, so ask again when the fans have run well above the
         target for a while (longer than they take to spin down)."""
         rpm = core.fan_speed()
@@ -203,10 +203,19 @@ def watch_fn_q(GLib, cached_mode, on_extreme=lambda entered, left=None: None, on
             before, after = special.get(state["last_fw"]), special.get(fw)
             state["last_fw"] = fw
             if before != after:
-                on_extreme(after, before)  # entered / left Extreme or Custom
+                on_extreme(after, before)  # entered / left Extreme
+            if fw == core.FIRMWARE_UNUSED:
+                # A firmware profile the app doesn't use (set from Windows, say):
+                # move the firmware to Performance, which it stands for.
+                try:
+                    core.lenovo_profile_path().write_text("performance")
+                    log(f"EC mode {fw} -> performance")
+                except OSError as e:
+                    log(f"could not leave EC mode {fw}: {e}")
+                return False  # the write brings another change to reconcile
             mode = core.FIRMWARE_TO_POWER_MODE.get(fw)
             if not mode:
-                return False  # e.g. "custom": leave it alone
+                return False
             if current != mode:
                 state["quiet_until"] = time.monotonic() + 10  # covers the blocking call
                 core.set_power_mode(mode)
@@ -409,18 +418,18 @@ def main():
     GLib.io_add_watch(monitor.fileno(), GLib.IO_IN, on_udev)
 
     def osd_extreme(entered, left=None):
-        # KDE's power-mode popup only knows 3 modes, so Extreme / Custom get a text popup.
+        # KDE's power-mode popup only knows 3 modes, so Extreme gets a text popup.
         try:
             osd = dbus.Interface(session.get_object("org.kde.plasmashell", "/org/kde/osdService"),
                                  "org.kde.osdService")
             if entered:
                 osd.showText("speedometer", core.TUNING_LABELS[entered])
             elif last_mode["value"] == "performance":
-                osd.powerProfileChanged("performance")  # left Extreme/Custom, stayed on Performance
+                osd.powerProfileChanged("performance")  # left Extreme, stayed on Performance
         except dbus.DBusException as e:
             log(f"could not show popup: {e}")
-        if left == core.CUSTOM:
-            fan.stop("left Custom mode")
+        if left == core.EXTREME:
+            fan.stop("left Extreme mode")
         if left:
             log(f"{core.TUNING_LABELS[left]} off")
         if entered:
@@ -473,7 +482,7 @@ def main():
         try:
             # AC and battery have separate tuning, so a plug/unplug counts as a change.
             key = (core.current_source(), core.effective_mode())
-            if key != tuned_for["mode"] and tuned_for["mode"] is not None and key[1] != core.CUSTOM:
+            if key != tuned_for["mode"] and tuned_for["mode"] is not None:
                 # Fresh switch: what's in force now is the firmware's own limits for
                 # this mode. Remember them for when an override is turned off.
                 core.remember_firmware_limits(key[1], key[0], core.live_limits())

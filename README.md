@@ -38,11 +38,11 @@ system. Other BIOS or EC versions may change firmware behaviour.
 |---|---|
 | ![Power saver tuning](docs/screenshots/tuning-power-saver.png) | ![Balanced tuning](docs/screenshots/tuning-balanced.png) |
 
-| Tuning: Custom | Tuning: Battery |
+| Tuning: Extreme | Tuning: Battery |
 |---|---|
-| ![Custom tuning](docs/screenshots/tuning-custom.png) | ![Battery tuning](docs/screenshots/tuning-battery.png) |
+| ![Extreme tuning](docs/screenshots/tuning-extreme.png) | ![Battery tuning](docs/screenshots/tuning-battery.png) |
 
-| Fan Control: Custom mode | Display |
+| Fan Control: Extreme mode | Display |
 |---|---|
 | ![Fan Control tab](docs/screenshots/fan-control.png) | ![Display page](docs/screenshots/display.png) |
 
@@ -53,14 +53,19 @@ system. Other BIOS or EC versions may change firmware behaviour.
 ## What it does
 
 **Power modes**
-- Power saver, Balanced, Performance, plus **Extreme** (firmware `max-power`) and
-  **Custom** (firmware `custom`), both only on the 180 W Legion adapter.
+- Power saver, Balanced, Performance, plus **Extreme** (firmware `max-power`),
+  only on the 180 W Legion adapter.
+- The firmware also has a `custom` profile, which the app doesn't use: whatever
+  its power limits are set to, it caps the chip at about 60 W (measured with a
+  game running: about 57 W and a 1.95 GHz CPU, against about 105 W and 4.7 GHz
+  in Performance). If the firmware is found in it (set from Windows, say), the
+  service moves it to Performance.
 - Keeps Fn+Q, the Fn+Q light, KDE's power-mode menu, `powerprofilesctl` and
   tuned in sync, with KDE popups for every change, including Fn+Q.
 - At login the mode KDE's energy settings pick wins, and the firmware is set to
   match it.
 - One consistency check 3 s after the last change; no polling (the one
-  exception is the Custom mode fan curve, below).
+  exception is the Extreme mode fan curve, below).
 
 **Per-mode tuning**, kept separately for AC and battery (battery: Power saver
 and Balanced only)
@@ -69,10 +74,8 @@ and Balanced only)
   overrides their limits, even with the BIOS's Smart Power off (tested: a higher
   sustained limit is pulled back to the firmware's own within minutes, under load
   and well below the temperature limit).
-- **Custom mode**: fixed power limits through Lenovo's own firmware settings
-  (sustained 40-125 W, slow 55-145 W, fast 66-165 W), the same current limits as
-  Performance/Extreme (TDC 160 A, EDC 270 A) and a CPU temperature failsafe
-  (60-100 °C, default 100 °C).
+- Extreme also has a CPU temperature failsafe (60-100 °C, default 100 °C,
+  sent with ryzenadj `--tctl-temp`); the other modes keep the firmware's 100 °C.
 - Curve Optimizer undervolt (0 to -20), each mode with its own switch. Moving it
   applies it 2 s later, as a test only; the slider stays grey until you press
   the Undervolt box's Save, which keeps it for boot and mode changes. So if a
@@ -86,7 +89,7 @@ and Balanced only)
   sent: ryzenadj talks to the chip's power controller without coordinating with
   the graphics driver, and a collision there can freeze the laptop.
 
-**Fan control** (Custom mode only)
+**Fan control** (Extreme mode only)
 - A 4-point fan curve (CPU temperature to fan speed, 1700-5700 RPM), edited by
   dragging points on a graph or with the sliders. Between points the fan
   follows the straight line; below the first and above the last it holds flat.
@@ -96,8 +99,9 @@ and Balanced only)
   and the fans rise and fall smoothly with real changes. Once a reading reaches
   the curve's top point, the fans go straight to that speed without waiting
   for the average.
-- The service reads the temperature once a second, but only while Custom mode
-  is active and the curve is on. Leaving Custom, suspend, stopping the service
+- The service reads the temperature once a second, but only while Extreme mode
+  is active and the curve is on. If the fans keep running well above the curve's
+  speed for 30 s, it sends the speed again. Leaving Extreme, suspend, stopping the service
   or any error hands the fan straight back to the firmware.
 - The curve overrides the firmware's fan control while it runs. All other modes
   keep the firmware's fan behaviour.
@@ -189,11 +193,11 @@ systemctl --user restart kbdlightd
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
-| `legion7a_ui.py` | The window's look: dark theme, icons and custom widgets |
+| `legion7a_ui.py` | The window's look: dark theme, icons and widgets of its own |
 | `co_verify.py`, `tune_sweep.py` | `kbdlight tune verify` (undervolt check) and `kbdlight tune sweep` |
 | `70-kbdlight.rules` | Keyboard access for the logged-in user |
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
-| `72-legion7a-custom.rules` | Lets `wheel` set Custom mode's firmware power limits, the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
+| `72-legion7a-settings.rules` | Lets `wheel` set the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
 | `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap, legion7a-bootnext) and the polkit rule for the CPU scheduler |
 
