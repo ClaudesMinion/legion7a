@@ -1243,6 +1243,8 @@ FAN_TEMP_RANGE = (30, 100)
 FAN_RPM_FALLBACK = (1700, 5700, 100)  # measured min / max / step, if the driver can't say
 FAN_POLL_MS = 1000                    # how often the service reads the temperature
 FAN_SMOOTH_RANGE = (1, 10)            # seconds of readings the curve averages (1 = latest only)
+FAN_STUCK_MARGIN = 800                # RPM above the target that counts as not obeyed
+FAN_STUCK_S = 30                      # ... for this many seconds: the service asks again
 DEFAULT_FAN = {"enabled": True, "smooth": 5,
                "points": [[55, 1700], [62, 2500], [75, 4500], [88, 5700]]}
 
