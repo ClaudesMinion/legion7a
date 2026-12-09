@@ -252,6 +252,7 @@ ICONS = {
     "system": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3'
               'M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
     "chevron": '<path d="M6 9l6 6 6-6"/>',
+    "monitor": '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     "plug": '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
     "battery": '<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/>',

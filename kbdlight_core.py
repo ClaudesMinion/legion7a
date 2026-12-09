@@ -2152,3 +2152,369 @@ def apply_keys(keys, previous=None) -> str:
     except Exception as e:  # dbus errors: no KDE session
         raise KbdLightError(f"couldn't set the KDE shortcut: {e}") from None
     return "; ".join(done) if done else "already in force"
+
+
+# ======================================================================== monitor
+# Live readings for the Performance page and the HUD preview. Nothing here needs root.
+
+def read_stat_cpu():
+    """[(busy, total)] jiffies: the whole CPU first, then one per thread."""
+    out = []
+    try:
+        for line in Path("/proc/stat").read_text().splitlines():
+            if not line.startswith("cpu"):
+                break
+            v = [int(x) for x in line.split()[1:]]
+            idle = v[3] + (v[4] if len(v) > 4 else 0)
+            out.append((sum(v) - idle, sum(v)))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+class CpuLoad:
+    """CPU load between two calls of sample(): (total %, [% per thread])."""
+
+    def __init__(self):
+        self._last = read_stat_cpu()
+
+    def sample(self):
+        now = read_stat_cpu()
+        loads = []
+        for (b0, t0), (b1, t1) in zip(self._last, now):
+            loads.append(100.0 * (b1 - b0) / (t1 - t0) if t1 > t0 else 0.0)
+        self._last = now
+        return (loads[0], loads[1:]) if loads else (None, [])
+
+
+def _gpu_metrics_struct():
+    import ctypes as C
+    U16, U32, U64 = C.c_uint16, C.c_uint32, C.c_uint64
+
+    class GpuMetricsV3(C.Structure):
+        """amdgpu's gpu_metrics_v3_0 (kernel kgd_pp_interface.h), used by Strix Halo."""
+        _fields_ = [
+            ("size", U16), ("format", C.c_uint8), ("content", C.c_uint8),
+            ("temperature_gfx", U16), ("temperature_soc", U16), ("temperature_core", U16 * 16),
+            ("temperature_skin", U16),
+            ("gfx_activity", U16), ("vcn_activity", U16), ("ipu_activity", U16 * 8),
+            ("core_c0_activity", U16 * 16),
+            ("dram_reads", U16), ("dram_writes", U16), ("ipu_reads", U16), ("ipu_writes", U16),
+            ("system_clock_counter", U64),
+            ("socket_power", U32), ("ipu_power", U16), ("apu_power", U32), ("gfx_power", U32),
+            ("dgpu_power", U32), ("all_core_power", U32), ("core_power", U16 * 16), ("sys_power", U16),
+            ("stapm_power_limit", U16), ("current_stapm_power_limit", U16),
+            ("gfxclk", U16), ("socclk", U16), ("vpeclk", U16), ("ipuclk", U16),
+            ("fclk", U16), ("vclk", U16), ("uclk", U16), ("mpipu", U16),
+            ("coreclk", U16 * 16), ("core_maxfreq", U16), ("gfx_maxfreq", U16),
+            ("throttle_prochot", U32), ("throttle_spl", U32), ("throttle_fppt", U32),
+            ("throttle_sppt", U32), ("throttle_thm_core", U32), ("throttle_thm_gfx", U32),
+            ("throttle_thm_soc", U32), ("time_filter_alpha", U32),
+        ]
+    return GpuMetricsV3
+
+
+_GPU_METRICS = None
+
+
+def gpu_metrics():
+    """The amdgpu metrics table (format 3: Strix Halo) as a dict, or None.
+    Units: temperatures °C, powers W, clocks MHz, activity %, DRAM traffic MB/s.
+    Per-core lists keep only the cores that report (8 here: one per core)."""
+    global _GPU_METRICS
+    dev = gpu_device()
+    try:
+        raw = (dev / "gpu_metrics").read_bytes()
+    except (TypeError, OSError):
+        return None
+    if _GPU_METRICS is None:
+        _GPU_METRICS = _gpu_metrics_struct()
+    import ctypes
+    if len(raw) < ctypes.sizeof(_GPU_METRICS) or raw[2] != 3:
+        return None
+    m = _GPU_METRICS.from_buffer_copy(raw)
+    cores = [i for i, c in enumerate(m.coreclk) if c]
+    return {
+        "gfx_temp": m.temperature_gfx / 100, "soc_temp": m.temperature_soc / 100,
+        "gfx_activity": m.gfx_activity, "vcn_activity": m.vcn_activity,
+        "npu_activity": max(m.ipu_activity),
+        "core_c0": [m.core_c0_activity[i] / 100 for i in cores],
+        "dram_reads": m.dram_reads, "dram_writes": m.dram_writes,
+        "socket_power": m.socket_power / 1000, "gfx_power": m.gfx_power / 1000,
+        "cpu_power": m.all_core_power / 1000, "npu_power": m.ipu_power / 1000,
+        "core_power": [m.core_power[i] / 1000 for i in cores],
+        "gfxclk": m.gfxclk, "socclk": m.socclk, "fclk": m.fclk, "uclk": m.uclk, "vclk": m.vclk,
+        "npuclk": m.ipuclk, "coreclk": [m.coreclk[i] for i in cores],
+        "core_maxfreq": m.core_maxfreq, "gfx_maxfreq": m.gfx_maxfreq,
+    }
+
+
+def soc_power():
+    """Package power now in W: the power table's fast-PPT value (what the power
+    limits act on; the Legion HUD shows the same), or None."""
+    try:
+        b = Path("/sys/kernel/ryzen_smu_drv/pm_table").read_bytes()
+        return struct.unpack_from("<4f", b)[3]
+    except (OSError, struct.error):
+        return None
+
+
+def gpu_busy():
+    """GPU load in % (amdgpu's gpu_busy_percent), or None."""
+    dev = gpu_device()
+    return _read_int(dev / "gpu_busy_percent") if dev else None
+
+
+def gpu_temp():
+    """GPU edge temperature in °C, or None."""
+    dev = gpu_device()
+    for f in (dev.glob("hwmon/hwmon*/temp1_input") if dev else ()):
+        v = _read_int(f)
+        if v is not None:
+            return v / 1000
+    return None
+
+
+def gpu_memory():
+    """{"vram_used", "vram_total", "gtt_used", "gtt_total"} in bytes. On this APU
+    VRAM is the BIOS carve-out; GTT is system RAM the GPU borrows."""
+    dev = gpu_device()
+    return {k: (_read_int(dev / f"mem_info_{k}") if dev else None)
+            for k in ("vram_used", "vram_total", "gtt_used", "gtt_total")}
+
+
+def meminfo():
+    """/proc/meminfo in bytes: {"MemTotal": ..., "MemAvailable": ..., ...}."""
+    out = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            k, _, v = line.partition(":")
+            parts = v.split()
+            if parts:
+                out[k] = int(parts[0]) * (1024 if len(parts) > 1 else 1)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def cpu_clocks():
+    """Current clock of each thread in MHz (cpufreq)."""
+    out = []
+    for d in sorted(Path("/sys/devices/system/cpu").glob("cpu[0-9]*"), key=lambda p: int(p.name[3:])):
+        v = _read_int(d / "cpufreq" / "scaling_cur_freq")
+        if v is not None:
+            out.append(v // 1000)
+    return out
+
+
+# ======================================================================== Legion HUD
+# The in-game overlay (hud/: a MangoHud fork, Vulkan layer VK_LAYER_LEGION7A_hud).
+# The app writes its look (hud.conf), its game list (hud-games.conf) and the
+# session variable that loads it; the layer reads them.
+
+_XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+LEGION_CONFIG_DIR = _XDG_CONFIG / "legion7a"
+HUD_CONF = LEGION_CONFIG_DIR / "hud.conf"
+HUD_GAMES = LEGION_CONFIG_DIR / "hud-games.conf"
+HUD_SEEN = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "legion7a" / "hud-seen"
+HUD_ENV_FILE = _XDG_CONFIG / "environment.d" / "legion7a-hud.conf"
+HUD_LAYER = "VK_LAYER_LEGION7A_hud_x86_64"
+LSFG_CONF = _XDG_CONFIG / "lsfg-vk" / "conf.toml"
+
+# (key, label, kind, default, low, high). Defaults match the layer's own
+# (hud/src overlay_params.cpp); colours are "rrggbb", opacities 0-1.
+HUD_OPTIONS = (
+    ("legion_scale", "Overall size", "float", 1.0, 0.5, 4.0),
+    ("legion_row_font", "CPU/GPU text", "px", 14, 5, 40),
+    ("legion_big_font", "Power and FPS text", "px", 18, 5, 60),
+    ("legion_small_font", "Frametime text", "px", 10, 4, 40),
+    ("legion_bar_width", "Bar width", "px", 40, 10, 200),
+    ("legion_bar_height", "Bar height", "px", 16, 4, 60),
+    ("legion_bar_radius", "Bar corners", "px", 2, 0, 20),
+    ("legion_pad_x", "Padding, sides", "px", 5, 0, 40),
+    ("legion_pad_y", "Padding, top and bottom", "px", 3, 0, 40),
+    ("legion_col_gap", "Column gap", "px", 6, 0, 60),
+    ("legion_power_gap", "Gap before power", "px", 16, 0, 100),
+    ("legion_row_gap", "Row gap", "px", 2, 0, 40),
+    ("legion_radius", "Box corners", "px", 4, 0, 30),
+    ("legion_bg_color", "Background colour", "color", "020202", None, None),
+    ("legion_bg_alpha", "Background opacity", "alpha", 0.5, 0, 1),
+    ("legion_text_color", "Text colour", "color", "ffffff", None, None),
+    ("legion_text_alpha", "Text opacity", "alpha", 0.5, 0, 1),
+    ("legion_bar_color", "Bar colour", "color", "ff5800", None, None),
+    ("legion_bar_alpha", "Bar opacity", "alpha", 0.4, 0, 1),
+)
+HUD_DEFAULTS = {k: d for k, _l, _t, d, _lo, _hi in HUD_OPTIONS}
+
+
+def _hud_value(kind, text, default):
+    try:
+        if kind == "color":
+            t = text.strip().lstrip("#").lower()
+            int(t, 16)
+            return t.rjust(6, "0")[-6:]
+        v = float(text)
+        return int(round(v)) if kind == "px" else v
+    except ValueError:
+        return default
+
+
+def load_hud() -> dict:
+    """The HUD's look: every HUD_OPTIONS key, from hud.conf or the default."""
+    out = dict(HUD_DEFAULTS)
+    kinds = {k: t for k, _l, t, *_ in HUD_OPTIONS}
+    try:
+        for line in HUD_CONF.read_text().splitlines():
+            k, _, v = line.partition("=")
+            k = k.strip()
+            if k in kinds:
+                out[k] = _hud_value(kinds[k], v, HUD_DEFAULTS[k])
+    except OSError:
+        pass
+    return out
+
+
+def _write_atomic(path: Path, text: str):
+    if DRY_RUN:
+        print(f"[dry-run] write {path}", file=sys.stderr)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def save_hud(values: dict):
+    """Write the HUD's look to hud.conf, keeping any other lines (MangoHud
+    options added by hand). A running game picks it up at once."""
+    kept = []
+    try:
+        kept = [ln for ln in HUD_CONF.read_text().splitlines()
+                if ln.strip() and ln.partition("=")[0].strip() not in HUD_DEFAULTS
+                and not ln.startswith("# Legion HUD")]
+    except OSError:
+        pass
+    lines = ["# Legion HUD look, written by the Legion 7a app"]
+    for k, _l, kind, d, _lo, _hi in HUD_OPTIONS:
+        v = values.get(k, d)
+        lines.append(f"{k}={v}" if kind == "color" else f"{k}={int(v)}" if kind == "px" else f"{k}={float(v):g}")
+    _write_atomic(HUD_CONF, "\n".join(lines + kept) + "\n")
+
+
+def load_hud_games():
+    """(all_games, [program names]) from hud-games.conf."""
+    all_games, names = False, []
+    try:
+        for line in HUD_GAMES.read_text().splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("all_games="):
+                all_games = s.partition("=")[2].strip() == "1"
+            elif s not in names:
+                names.append(s)
+    except OSError:
+        pass
+    return all_games, names
+
+
+def save_hud_games(all_games: bool, names):
+    """Write the game list. It takes effect when a game starts."""
+    seen, out = set(), []
+    for n in names:
+        n = n.strip()
+        if n and n.lower() not in seen:
+            seen.add(n.lower())
+            out.append(n)
+    _write_atomic(HUD_GAMES, "# Legion HUD games, written by the Legion 7a app: one program per line\n"
+                             f"all_games={1 if all_games else 0}\n" + "".join(n + "\n" for n in out))
+
+
+# Programs the layer gets loaded into that are never games (it records every one).
+HUD_NOT_GAMES = {"vulkaninfo", "vkcube", "steamwebhelper", "steam", "Steam.exe", "explorer.exe",
+                 "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe", "rpcss.exe",
+                 "tabtip.exe", "conhost.exe", "start.exe", "wineboot.exe", "rundll32.exe"}
+
+
+def hud_seen():
+    """Programs the HUD layer has been loaded into, oldest first."""
+    try:
+        names = [ln.strip() for ln in HUD_SEEN.read_text().splitlines() if ln.strip()]
+    except OSError:
+        return []
+    return [n for n in names if n not in HUD_NOT_GAMES]
+
+
+def lsfg_games():
+    """Program names lsfg-vk generates frames for (every profile's active_in)."""
+    try:
+        import tomllib
+        data = tomllib.loads(LSFG_CONF.read_text())
+    except (OSError, ValueError, ImportError):
+        return []
+    out = []
+    for prof in data.get("profile", []):
+        for n in prof.get("active_in", []):
+            if isinstance(n, str) and n not in out:
+                out.append(n)
+    return out
+
+
+def hud_installed() -> bool:
+    """Is the Legion HUD layer installed (for this user or system-wide)?"""
+    dirs = (Path.home() / ".local/share/vulkan/explicit_layer.d", Path("/usr/share/vulkan/explicit_layer.d"))
+    return any(any(d.glob("LegionHud*.json")) for d in dirs)
+
+
+def hud_enabled() -> bool:
+    """Is the HUD switched on for future logins (the environment.d file)?"""
+    try:
+        return HUD_LAYER in HUD_ENV_FILE.read_text()
+    except OSError:
+        return False
+
+
+def hud_active_now() -> bool:
+    """Is the layer already in this login session's environment?"""
+    return HUD_LAYER in os.environ.get("VK_INSTANCE_LAYERS", "").split(":")
+
+
+def set_hud_enabled(on: bool):
+    """Load the HUD layer into every Vulkan program from the next login on.
+    VK_INSTANCE_LAYERS puts it below frame-generation layers such as lsfg-vk,
+    so it counts generated frames; the game list decides where it draws."""
+    if DRY_RUN:
+        print(f"[dry-run] HUD {'on' if on else 'off'}: {HUD_ENV_FILE}", file=sys.stderr)
+        return
+    if on:
+        _write_atomic(HUD_ENV_FILE, "# Legion HUD (Legion 7a app): load the overlay layer below frame generation\n"
+                                    f"VK_INSTANCE_LAYERS=${{VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}}{HUD_LAYER}\n")
+    else:
+        try:
+            HUD_ENV_FILE.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def hud_running():
+    """Games showing the HUD now: [{"pid", "name", "fps", "frametime"}]. Files
+    left by processes that have ended are removed."""
+    rt = os.environ.get("XDG_RUNTIME_DIR")
+    if not rt:
+        return []
+    out = []
+    for f in Path(rt, "legion7a-hud").glob("[0-9]*"):
+        if not f.name.isdigit():
+            continue
+        if not Path("/proc", f.name).exists():
+            try:
+                f.unlink()
+            except OSError:
+                pass
+            continue
+        try:
+            name, fps, ft = f.read_text().rstrip("\n").split("\t")
+            out.append({"pid": int(f.name), "name": name, "fps": float(fps), "frametime": float(ft)})
+        except (OSError, ValueError):
+            continue
+    return out
