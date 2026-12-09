@@ -1,0 +1,39 @@
+From e60e51c1fbe8d72969680d76e0ac2e728c8aa903 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:19:25 -0500
+Subject: [PATCH 10/11] Legion HUD: power as "49w"
+
+---
+ src/hud_legion.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index dbd17bd..cde3d9d 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -1,6 +1,6 @@
+ // Legion HUD layout: the one design this overlay draws.
+ //
+-//   CPU [###42%   ]  71°C     49 W    60 FPS
++//   CPU [###42%   ]  71°C     49w    60 FPS
+ //   GPU [######87%]  64°C             16.7 ms
+ //
+ // Two rows (CPU, GPU) with a load bar, the percentage drawn over it and the
+@@ -103,7 +103,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    snprintf(gpu_pct, sizeof gpu_pct, "%d%%", gpu_load);
+    snprintf(cpu_t, sizeof cpu_t, "%d\xc2\xb0" "C", d.cpu_temp);
+    snprintf(gpu_t, sizeof gpu_t, "%d\xc2\xb0" "C", d.gpu_temp);
+-   snprintf(soc, sizeof soc, "%.0f W", soc_w);
++   snprintf(soc, sizeof soc, "%.0fw", soc_w);
+    snprintf(fps, sizeof fps, "%d FPS", int(data.fps + 0.5));
+    snprintf(ft, sizeof ft, "%.1f ms", data.avg_frametime_ms);
+ 
+@@ -112,7 +112,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const float c1 = std::max(text_w(font, row_f, "CPU"), text_w(font, row_f, "GPU"));
+    const float c2 = bar_w;
+    const float c3 = std::max({text_w(font, row_f, "88\xc2\xb0" "C"), text_w(font, row_f, cpu_t), text_w(font, row_f, gpu_t)});
+-   const float c4 = std::max(text_w(font, big_f, "88 W"), text_w(font, big_f, soc));
++   const float c4 = std::max(text_w(font, big_f, "88w"), text_w(font, big_f, soc));
+    const float c5 = std::max({text_w(font, big_f, "88 FPS"), text_w(font, big_f, fps), text_w(font, small_f, ft)});
+ 
+    const float fps_top = pad_y + (rows_h - big_f) / 2;

@@ -1,0 +1,24 @@
+From e48290ef5a366e397ea42a9e02e0b0a04467b6ef Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:16:42 -0500
+Subject: [PATCH 08/11] Legion HUD: load bars 40x16 to fit 14px text
+
+---
+ src/overlay_params.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index dc116b4..704448d 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -946,8 +946,8 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_radius = 4;
+    params->legion_text_alpha = 0.5;
+    params->legion_bar_alpha = 0.4;
+-   params->legion_bar_width = 23;
+-   params->legion_bar_height = 10;
++   params->legion_bar_width = 40;
++   params->legion_bar_height = 16;
+    params->legion_bar_radius = 2;
+    params->legion_row_font = 14;
+    params->legion_big_font = 18;

@@ -1,0 +1,148 @@
+From 972a709ac892f160bc2deef6fc12021f97a3144b Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:09:28 -0500
+Subject: [PATCH 04/11] Legion HUD: SoC power from the SMU power table; CPU
+ temp fallback
+
+SoC power is the power table's fast-PPT value (what the power limits act
+on, as the app's Tuning page shows), falling back to amdgpu power1_input.
+MangoHud's APU CPU temperature reads 0 on Strix Halo, so fall back to
+k10temp (Tctl).
+---
+ src/cpu.cpp           |  3 ++-
+ src/hud_legion.cpp    | 57 +++++++++++++++++++++++++++++++++++++++++--
+ src/overlay.cpp       |  1 +
+ src/overlay.h         |  1 +
+ subprojects/.wraplock |  0
+ 5 files changed, 59 insertions(+), 3 deletions(-)
+ create mode 100644 subprojects/.wraplock
+
+diff --git a/src/cpu.cpp b/src/cpu.cpp
+index f46faba..e9ff849 100644
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -295,7 +295,8 @@ bool CPUStats::ReadcpuTempFile(int& temp) {
+ bool CPUStats::UpdateCpuTemp() {
+     if (gpus) {
+         for (auto gpu : gpus->available_gpus) {
+-            if (gpu->is_apu()) {
++            // Strix Halo reports 0 here; fall back to k10temp (Tctl) below.
++            if (gpu->is_apu() && gpu->metrics.apu_cpu_temp > 0) {
+                 m_cpuDataTotal.temp = gpu->metrics.apu_cpu_temp;
+                 return true;
+             }
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index 83bd5ae..7d39420 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -9,12 +9,17 @@
+ // opacity comes from the legion_* options in hud.conf (defaults in
+ // overlay_params.cpp), multiplied by legion_scale.
+ #include <algorithm>
++#include <atomic>
+ #include <cstdio>
++#include <cstring>
++#include <fstream>
+ #include <string>
++#include <glob.h>
+ 
+ #include "overlay.h"
+ #include "overlay_params.h"
+ #include "logging.h"
++#include <spdlog/spdlog.h>
+ 
+ static ImU32 legion_col(unsigned rgb, float alpha)
+ {
+@@ -27,6 +32,55 @@ static float text_w(ImFont* font, float size, const char* s)
+    return font->CalcTextSizeA(size, FLT_MAX, 0.f, s).x;
+ }
+ 
++// SoC (socket) power, read on the sensor thread. The SMU power table's
++// field 3 is the fast-PPT value: the package power the power limits act on,
++// and what the Legion 7a app's Tuning page shows. Without ryzen_smu, amdgpu's
++// power1_input (average socket power) is the fallback.
++static std::atomic<float> legion_soc_power{0.f};
++
++static bool read_pm_table_ppt(float& watts)
++{
++   std::ifstream f("/sys/kernel/ryzen_smu_drv/pm_table", std::ios::binary);
++   float v[4];
++   if (!f.read(reinterpret_cast<char*>(v), sizeof v))
++      return false;
++   watts = v[3];
++   return watts > 0 && watts < 1000;
++}
++
++static bool read_amdgpu_power(float& watts)
++{
++   static std::string path;
++   if (path.empty()) {
++      glob_t g{};
++      if (glob("/sys/class/drm/card*/device/hwmon/hwmon*/power1_input", 0, nullptr, &g) == 0 && g.gl_pathc)
++         path = g.gl_pathv[0];
++      globfree(&g);
++      if (path.empty())
++         return false;
++   }
++   std::ifstream f(path);
++   long uw = 0;
++   if (!(f >> uw))
++      return false;
++   watts = uw / 1e6f;
++   return true;
++}
++
++void legion_update_soc_power()
++{
++   float w = 0;
++   const char* from = read_pm_table_ppt(w) ? "pm_table PPT" : read_amdgpu_power(w) ? "amdgpu power1_input" : nullptr;
++   if (!from)
++      return;
++   legion_soc_power.store(w, std::memory_order_relaxed);
++   static bool said = false;
++   if (!said) {
++      said = true;
++      SPDLOG_INFO("SoC power from {}: {:.1f} W", from, w);
++   }
++}
++
+ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& window_size)
+ {
+    ImFont* font = ImGui::GetFont();
+@@ -41,8 +95,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const logData d = currentLogData;
+    const int cpu_load = std::clamp(int(d.cpu_load + 0.5f), 0, 100);
+    const int gpu_load = std::clamp(d.gpu_load, 0, 100);
+-   // On an APU the GPU's power reading is the whole package (socket) power.
+-   const float soc_w = d.gpu_power > 0 ? float(d.gpu_power) : d.cpu_power;
++   const float soc_w = legion_soc_power.load(std::memory_order_relaxed);
+ 
+    char cpu_pct[8], gpu_pct[8], cpu_t[12], gpu_t[12], soc[16], fps[16], ft[16];
+    snprintf(cpu_pct, sizeof cpu_pct, "%d%%", cpu_load);
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index 15ef1e3..2ebac54 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -164,6 +164,7 @@ void update_hw_info(const struct overlay_params& params, uint32_t vendorID)
+    graph_data.push_back(currentLogData);
+    if (logger) logger->notify_data_valid();
+    HUDElements.update_exec();
++   legion_update_soc_power();
+ }
+ 
+ struct hw_info_updater
+diff --git a/src/overlay.h b/src/overlay.h
+index e7dc69f..3f039cc 100644
+--- a/src/overlay.h
++++ b/src/overlay.h
+@@ -156,6 +156,7 @@ void overlay_new_frame(const struct overlay_params& params);
+ void overlay_end_frame();
+ void position_layer(struct swapchain_stats& data, const struct overlay_params& params, const ImVec2& window_size);
+ void render_imgui(swapchain_stats& data, struct overlay_params& params, ImVec2& window_size, bool is_vulkan);
++void legion_update_soc_power();
+ void render_legion_hud(swapchain_stats& data, const overlay_params& params, ImVec2& window_size);
+ void update_hud_info(struct swapchain_stats& sw_stats, const struct overlay_params& params, uint32_t vendorID);
+ void update_hud_info_with_frametime(struct swapchain_stats& sw_stats, const struct overlay_params& params, uint32_t vendorID, uint64_t frametime_ns);
+diff --git a/subprojects/.wraplock b/subprojects/.wraplock
+new file mode 100644
+index 0000000..e69de29

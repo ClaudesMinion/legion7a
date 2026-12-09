@@ -1,0 +1,377 @@
+From 22b26cfdc691b88c048abf05088d75ab12735bf7 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:01:07 -0500
+Subject: [PATCH 01/11] Legion HUD: rename layer, libraries, config path and
+ environment variables
+
+Installs only the Vulkan layer, as VK_LAYER_LEGION7A_hud_<arch> in
+explicit_layer.d (enabled through VK_INSTANCE_LAYERS so it sits below
+frame-generation layers). Reads ~/.config/legion7a/hud.conf only, and
+LEGION_HUD_* variables instead of MANGOHUD_*, so it never picks up stock
+MangoHud's settings.
+---
+ src/app/main.cpp       |  6 +++---
+ src/config.cpp         | 42 ++++--------------------------------------
+ src/gl/gl_hud.cpp      |  2 +-
+ src/gl/inject_egl.cpp  |  2 +-
+ src/keybinds.cpp       |  4 ++--
+ src/mangohud.json.in   | 11 ++++-------
+ src/meson.build        | 15 ++++++++-------
+ src/notify.cpp         |  2 +-
+ src/overlay.cpp        | 20 ++++++++++----------
+ src/overlay_params.cpp |  4 ++--
+ src/vulkan.cpp         |  2 +-
+ src/win/d3d_shared.cpp |  2 +-
+ 12 files changed, 38 insertions(+), 74 deletions(-)
+
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 709bcb6..3f353c6 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -119,12 +119,12 @@ static void ctrl_thread(){
+             case 0:
+                 break;
+             case 1:
+-                parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), false);
++                parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), false);
+                 break;
+             case 2:
+                 break;
+             case 3:
+-                parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), false);
++                parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), false);
+                 break;
+         }
+         {
+@@ -343,7 +343,7 @@ int main(int, char**)
+ 
+     // Setup Platform/Renderer backends
+     int control_client = -1;
+-    parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), false);
++    parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), false);
+     create_fonts(nullptr, params, sw_stats.font_small, sw_stats.font_text, sw_stats.font_secondary);
+     HUDElements.convert_colors(params);
+     init_cpu_stats(params);
+diff --git a/src/config.cpp b/src/config.cpp
+index 1bb509d..7f79bf5 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -33,18 +33,6 @@ void parseConfigLine(std::string line, std::unordered_map<std::string, std::stri
+     }
+ }
+ 
+-static std::string get_program_dir() {
+-    const std::string exe_path = get_exe_path();
+-    if (exe_path.empty()) {
+-        return std::string();
+-    }
+-    const auto n = exe_path.find_last_of('/');
+-    if (n != std::string::npos) {
+-        return exe_path.substr(0, n);
+-    }
+-    return std::string();
+-}
+-
+ std::string get_program_name() {
+     const std::string exe_path = get_exe_path();
+     std::string basename = "unknown";
+@@ -63,44 +51,22 @@ std::string get_program_name() {
+ }
+ 
+ static void enumerate_config_files(std::vector<std::string>& paths) {
+-    static const char *mangohud_dir = "/MangoHud/";
++    static const char *mangohud_dir = "/legion7a/";
+ 
+-    const std::string data_dir = get_data_dir();
+     const std::string config_dir = get_config_dir();
+ 
+-    const std::string program_name = get_program_name();
+-
+     if (config_dir.empty()) {
+         // If we can't find 'HOME' just abandon hope.
+         return;
+     }
+ 
+-    paths.push_back(config_dir + mangohud_dir + "MangoHud.conf");
+-    paths.push_back("/etc/MangoHud.conf");
+-
+-    if (is_blacklisted()) {
+-        // Don't bother looking for conf file
+-        return;
+-    }
+-
+-    if (!program_name.empty()) {
+-        paths.push_back(config_dir + mangohud_dir + program_name + ".conf");
+-    }
+-
+-    const std::string program_dir = get_program_dir();
+-    if (!program_dir.empty()) {
+-        paths.push_back(program_dir + "/MangoHud.conf");
+-    }
+-
+-    const std::string wine_program_name = get_wine_exe_name();
+-    if (!wine_program_name.empty()) {
+-        paths.push_back(config_dir + mangohud_dir + "wine-" + wine_program_name + ".conf");
+-     }
++    // Legion HUD reads only its own file, written by the Legion 7a app.
++    paths.push_back(config_dir + mangohud_dir + "hud.conf");
+ }
+ 
+ void parseConfigFile(overlay_params& params) {
+     std::vector<std::string> paths;
+-    const char *cfg_file = getenv("MANGOHUD_CONFIGFILE");
++    const char *cfg_file = getenv("LEGION_HUD_CONFIGFILE");
+ 
+     if (cfg_file)
+         paths.push_back(cfg_file);
+diff --git a/src/gl/gl_hud.cpp b/src/gl/gl_hud.cpp
+index 2ef688d..7513027 100644
+--- a/src/gl/gl_hud.cpp
++++ b/src/gl/gl_hud.cpp
+@@ -77,7 +77,7 @@ void imgui_init()
+     if (is_blacklisted())
+         return;
+ 
+-    parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), false);
++    parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), false);
+ 
+    //check for blacklist item in the config file
+    for (auto& item : params.blacklist) {
+diff --git a/src/gl/inject_egl.cpp b/src/gl/inject_egl.cpp
+index 619b5fd..6db6af8 100644
+--- a/src/gl/inject_egl.cpp
++++ b/src/gl/inject_egl.cpp
+@@ -40,7 +40,7 @@ static void* get_egl_proc_address(const char* name) {
+     void *func = nullptr;
+     static void *(*pfn_eglGetProcAddress)(const char*) = nullptr;
+ 
+-    const char* egl_simple_load_env = getenv("MANGOHUD_EGL_SIMPLE_LOAD");
++    const char* egl_simple_load_env = getenv("LEGION_HUD_EGL_SIMPLE_LOAD");
+     const bool enable_egl_simple_load = egl_simple_load_env ? egl_simple_load_env[0] == '1' : false;
+ 
+     if (!pfn_eglGetProcAddress && enable_egl_simple_load)
+diff --git a/src/keybinds.cpp b/src/keybinds.cpp
+index 28b4f55..d31d5cf 100644
+--- a/src/keybinds.cpp
++++ b/src/keybinds.cpp
+@@ -55,7 +55,7 @@ void check_keybinds(struct overlay_params& params){
+      for (size_t i = 0; i < size; i++){
+        if(real_params->preset[i] == current_preset) {
+          current_preset = real_params->preset[++i%size];
+-         parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), true);
++         parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), true);
+          break;
+        }
+      }
+@@ -69,7 +69,7 @@ void check_keybinds(struct overlay_params& params){
+ 
+    if (elapsedReloadCfg >= keyPressDelay &&
+        keys_are_pressed(real_params->reload_cfg)) {
+-      parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), false);
++      parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), false);
+       reload_cfg_press = now;
+    }
+ 
+diff --git a/src/mangohud.json.in b/src/mangohud.json.in
+index 8b9d17f..d3af306 100644
+--- a/src/mangohud.json.in
++++ b/src/mangohud.json.in
+@@ -1,20 +1,17 @@
+ {
+     "file_format_version" : "1.0.0",
+     "layer" : {
+-      "name": "VK_LAYER_MANGOHUD_overlay_@cpu_family@",
++      "name": "VK_LAYER_LEGION7A_hud_@cpu_family@",
+       "type": "GLOBAL",
+       "api_version": "1.3.0",
+-      "library_path": "@ld_libdir_mangohud_abs@/libMangoHud.so",
++      "library_path": "@ld_libdir_mangohud_abs@/libLegionHud.so",
+       "implementation_version": "1",
+-      "description": "Vulkan Hud Overlay",
++      "description": "Legion 7a HUD (based on MangoHud)",
+       "functions": {
+          "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+       },
+-      "enable_environment": {
+-        "MANGOHUD": "1"
+-      },
+       "disable_environment": {
+-        "DISABLE_MANGOHUD": "1"
++        "DISABLE_LEGION_HUD": "1"
+       }
+     }
+ }
+diff --git a/src/meson.build b/src/meson.build
+index 9534a18..90f7902 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -8,8 +8,8 @@ endif
+ 
+ # Needs prefix for configure_file()
+ if get_option('append_libdir_mangohud')
+-  libdir_mangohud = join_paths(get_option('prefix'), get_option('libdir'), 'mangohud')
+-  ld_libdir_mangohud = ld_prefix + 'mangohud/'
++  libdir_mangohud = join_paths(get_option('prefix'), get_option('libdir'), 'legion7a-hud')
++  ld_libdir_mangohud = ld_prefix + 'legion7a-hud/'
+ else
+   libdir_mangohud = join_paths(get_option('prefix'), get_option('libdir'))
+   ld_libdir_mangohud = ld_prefix
+@@ -219,7 +219,7 @@ mangohud_static_lib = static_library(
+ )
+ 
+ mangohud_shared_lib = shared_library(
+-  'MangoHud',
++  'LegionHud',
+   objects: mangohud_static_lib.extract_all_objects(),
+   link_with: mangohud_static_lib,
+   link_args : link_args,
+@@ -258,7 +258,7 @@ mangohud_opengl_shared_lib = shared_library(
+   link_args : link_args,
+   link_with: mangohud_static_lib,
+   install_dir : libdir_mangohud,
+-  install: true
++  install: false
+ )
+ 
+ if get_option('mangoapp')
+@@ -327,21 +327,22 @@ if is_unixy
+     ],
+     include_directories : [inc_common],
+     install_dir : libdir_mangohud,
+-    install: true
++    install: false
+   )
+ endif
+ 
+ configure_file(input : 'mangohud.json.in',
+-  output : '@0@.@1@.json'.format(meson.project_name(), host_machine.cpu_family()),
++  output : 'LegionHud.@0@.json'.format(host_machine.cpu_family()),
+   configuration : conf_data,
+   install : true,
+-  install_dir : join_paths(get_option('datadir'), 'vulkan', 'implicit_layer.d'),
++  install_dir : join_paths(get_option('datadir'), 'vulkan', 'explicit_layer.d'),
+   install_tag : 'runtime',
+ )
+ 
+ configure_file(input : '../bin/mangohud.in',
+   output : 'mangohud',
+   configuration : conf_data,
++  install : false,
+   install_dir : get_option('bindir'),
+   install_tag : 'scripts',
+ )
+diff --git a/src/notify.cpp b/src/notify.cpp
+index 0e07c71..9d67c9a 100644
+--- a/src/notify.cpp
++++ b/src/notify.cpp
+@@ -25,7 +25,7 @@ static void fileChanged(notify_thread *nt) {
+                 // In the case of IN_DELETE_SELF, some editors may do a save-to-temp-file/delete-original/move-temp-file
+                 // so sleep a little to let file to be replaced
+                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
+-                parse_overlay_config(&local_params, getenv("MANGOHUD_CONFIG"), false);
++                parse_overlay_config(&local_params, getenv("LEGION_HUD_CONFIG"), false);
+                 if ((event->mask & IN_DELETE_SELF) || (nt->params->config_file_path != local_params.config_file_path)) {
+                     SPDLOG_DEBUG("Watching config file: {}", local_params.config_file_path.c_str());
+                     inotify_rm_watch(nt->fd, nt->wd);
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index 2196953..331dc21 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -56,17 +56,17 @@ int current_preset;
+ 
+ void init_spdlog()
+ {
+-   if (spdlog::get("MANGOHUD"))
++   if (spdlog::get("LEGION_HUD"))
+       return;
+ 
+-   spdlog::set_default_logger(spdlog::stderr_color_mt("MANGOHUD")); // Just to get the name in log
+-   if (getenv("MANGOHUD_USE_LOGFILE"))
++   spdlog::set_default_logger(spdlog::stderr_color_mt("LEGION_HUD")); // Just to get the name in log
++   if (getenv("LEGION_HUD_USE_LOGFILE"))
+    {
+       try
+       {
+          // Not rotating when opening log as proton/wine create multiple (sub)processes
+-         auto log = std::make_shared<spdlog::sinks::rotating_file_sink_mt> (get_config_dir() + "/MangoHud/MangoHud.log", 10*1024*1024, 5, false);
+-         spdlog::get("MANGOHUD")->sinks().push_back(log);
++         auto log = std::make_shared<spdlog::sinks::rotating_file_sink_mt> (get_config_dir() + "/legion7a/hud.log", 10*1024*1024, 5, false);
++         spdlog::get("LEGION_HUD")->sinks().push_back(log);
+       }
+       catch (const spdlog::spdlog_ex &ex)
+       {
+@@ -79,8 +79,8 @@ void init_spdlog()
+    spdlog::cfg::load_env_levels();
+ 
+    // Use MANGOHUD_LOG_LEVEL to correspond to SPDLOG_LEVEL
+-   if (getenv("MANGOHUD_LOG_LEVEL")) {
+-      std::string log_level = getenv("MANGOHUD_LOG_LEVEL");
++   if (getenv("LEGION_HUD_LOG_LEVEL")) {
++      std::string log_level = getenv("LEGION_HUD_LOG_LEVEL");
+       vector<string> levels;
+       levels = {"trace","debug","info","warning","error","critical","off"};
+       for (auto & element : levels) {
+@@ -803,12 +803,12 @@ void init_system_info(){
+       trim(os);
+       cpusched = read_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
+ 
+-      const char* mangohud_recursion = getenv("MANGOHUD_RECURSION");
++      const char* mangohud_recursion = getenv("LEGION_HUD_RECURSION");
+       if (!mangohud_recursion) {
+-         setenv("MANGOHUD_RECURSION", "1", 1);
++         setenv("LEGION_HUD_RECURSION", "1", 1);
+          // driver = exec("glxinfo -B | sed -n 's/^OpenGL version.*: \\(.*\\)/\\1/p' | sed 's/([^)]*)//g;s/  / /g'");
+          // trim(driver);
+-         unsetenv("MANGOHUD_RECURSION");
++         unsetenv("LEGION_HUD_RECURSION");
+       } else {
+          driver = "MangoHud glxinfo recursion detected";
+       }
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index b10a0ce..a8c7b15 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -1121,7 +1121,7 @@ parse_overlay_config(struct overlay_params *params,
+                                 );
+ 
+    // check if user specified an env for fps limiter instead
+-   const char *fps_limit_env = getenv("MANGOHUD_FPS_LIMIT");
++   const char *fps_limit_env = getenv("LEGION_HUD_FPS_LIMIT");
+    if (fps_limit_env)
+    {
+       try {
+@@ -1244,7 +1244,7 @@ std::shared_ptr<overlay_params> get_params() {
+ }
+ 
+ bool parse_preset_config(int preset, struct overlay_params *params){
+-   const char *presets_file_env = getenv("MANGOHUD_PRESETSFILE");
++   const char *presets_file_env = getenv("LEGION_HUD_PRESETSFILE");
+    const std::string config_dir = get_config_dir();
+    std::string preset_path = presets_file_env ? presets_file_env : config_dir + "/MangoHud/" + "presets.conf";
+ 
+diff --git a/src/vulkan.cpp b/src/vulkan.cpp
+index 7030d29..27e896c 100644
+--- a/src/vulkan.cpp
++++ b/src/vulkan.cpp
+@@ -2053,7 +2053,7 @@ static VkResult overlay_CreateInstance(
+    if (is_blacklisted())
+       return result;
+ 
+-   parse_overlay_config(&instance_data->params, getenv("MANGOHUD_CONFIG"), false);
++   parse_overlay_config(&instance_data->params, getenv("LEGION_HUD_CONFIG"), false);
+    //check for blacklist item in the config file
+    for (auto& item : instance_data->params.blacklist) {
+       add_blacklist(item);
+diff --git a/src/win/d3d_shared.cpp b/src/win/d3d_shared.cpp
+index 683fa10..1878347 100644
+--- a/src/win/d3d_shared.cpp
++++ b/src/win/d3d_shared.cpp
+@@ -13,7 +13,7 @@ void init_d3d_shared(){
+     vendorID = get_device_id_dxgi();
+     if (cfg_inited)
+         return;
+-     parse_overlay_config(&params, getenv("MANGOHUD_CONFIG"), false);
++     parse_overlay_config(&params, getenv("LEGION_HUD_CONFIG"), false);
+      cfg_inited = true;
+     //  init_cpu_stats(params);
+ }

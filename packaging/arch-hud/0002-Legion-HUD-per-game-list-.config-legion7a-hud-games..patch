@@ -1,0 +1,116 @@
+From fb60819fecf6862e4e7bb3f4673de3280dc4facf Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:01:27 -0500
+Subject: [PATCH 02/11] Legion HUD: per-game list
+ (~/.config/legion7a/hud-games.conf)
+
+Like lsfg-vk's active_in: the HUD only draws for programs named in the
+list, or everywhere with all_games=1. Every program the layer loads into
+is recorded in ~/.local/state/legion7a/hud-seen for the app to offer.
+---
+ src/blacklist.cpp | 78 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 78 insertions(+)
+
+diff --git a/src/blacklist.cpp b/src/blacklist.cpp
+index d137cf1..0dceeaa 100644
+--- a/src/blacklist.cpp
++++ b/src/blacklist.cpp
+@@ -1,6 +1,8 @@
+ #include <vector>
+ #include <string>
+ #include <algorithm>
++#include <cctype>
++#include <fstream>
+ #include <spdlog/spdlog.h>
+ #include <filesystem.h>
+ 
+@@ -73,6 +75,66 @@ static std::vector<std::string> blacklist_engine {
+     "GTK"
+ };
+ 
++// --- Legion HUD game list ---------------------------------------------------
++// ~/.config/legion7a/hud-games.conf, written by the Legion 7a app. One program
++// name per line (as lsfg-vk's active_in: "Dead Space.exe" for Proton games,
++// the binary name for native ones), '#' starts a comment, and "all_games=1"
++// shows the HUD in every game. A program not on the list gets no HUD: the
++// layer stays in the chain but only passes calls through.
++
++static std::string lower(std::string s) {
++    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
++    return s;
++}
++
++static bool in_legion_game_list(const std::string& proc_name) {
++    const std::string config_dir = get_config_dir();
++    if (config_dir.empty())
++        return false;
++    std::ifstream f(config_dir + "/legion7a/hud-games.conf");
++    const std::string want = lower(proc_name);
++    std::string line;
++    while (std::getline(f, line)) {
++        trim(line);
++        if (line.empty() || line[0] == '#')
++            continue;
++        if (line.rfind("all_games=", 0) == 0) {
++            if (trim_copy(line.substr(10)) == "1")
++                return true;
++            continue;
++        }
++        if (lower(line) == want)
++            return true;
++    }
++    return false;
++}
++
++// Remember every program the layer was loaded into, so the app can offer them
++// in its game list: ~/.local/state/legion7a/hud-seen, one name per line.
++static void note_seen_program(const std::string& proc_name) {
++    if (proc_name.empty())
++        return;
++    std::string state_dir;
++    if (const char* x = getenv("XDG_STATE_HOME"); x && *x)
++        state_dir = x;
++    else if (const char* h = getenv("HOME"); h && *h)
++        state_dir = std::string(h) + "/.local/state";
++    else
++        return;
++    state_dir += "/legion7a";
++    std::error_code ec;
++    fs::create_directories(state_dir, ec);
++    const std::string path = state_dir + "/hud-seen";
++    {
++        std::ifstream in(path);
++        std::string line;
++        while (std::getline(in, line))
++            if (line == proc_name)
++                return;
++    }
++    std::ofstream(path, std::ios::app) << proc_name << '\n';
++}
++
+ static bool check_blacklisted() {
+     std::string proc_name = get_proc_name();
+     std::string engine_name = global_engine_name;
+@@ -80,6 +142,22 @@ static bool check_blacklisted() {
+     bool blacklisted = std::find(blacklist.begin(), blacklist.end(), proc_name) != blacklist.end();
+     blacklisted |= std::find(blacklist_engine.begin(), blacklist_engine.end(), engine_name) != blacklist_engine.end();
+ 
++    if (!blacklisted) {
++        static bool noted = false;
++        if (!noted) {
++            noted = true;
++            note_seen_program(proc_name);
++        }
++        if (!in_legion_game_list(proc_name)) {
++            static bool told = false;
++            if (!told) {
++                told = true;
++                SPDLOG_INFO("'{}' is not in the Legion HUD game list", proc_name);
++            }
++            return true;
++        }
++    }
++
+     static bool printed = false;
+     if(blacklisted && !printed) {
+         printed = true;

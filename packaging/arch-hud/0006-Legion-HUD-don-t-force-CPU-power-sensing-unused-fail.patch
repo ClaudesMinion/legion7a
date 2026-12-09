@@ -1,0 +1,27 @@
+From 4e00cb66584ceb0599379a7a731b26084e0b1b38 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:14:15 -0500
+Subject: [PATCH 06/11] Legion HUD: don't force CPU power sensing (unused;
+ fails on Strix Halo)
+
+---
+ src/overlay_params.cpp | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index b5fb18b..50f139c 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -1247,11 +1247,10 @@ parse_overlay_config(struct overlay_params *params,
+       }
+    }
+ 
+-   // Legion HUD always shows CPU and GPU load, temperature and power, so the
++   // Legion HUD always shows CPU and GPU load and temperature, so the
+    // sensors behind them are read whatever the config says.
+    params->enabled[OVERLAY_PARAM_ENABLED_cpu_stats] = 1;
+    params->enabled[OVERLAY_PARAM_ENABLED_cpu_temp] = 1;
+-   params->enabled[OVERLAY_PARAM_ENABLED_cpu_power] = 1;
+    params->enabled[OVERLAY_PARAM_ENABLED_gpu_stats] = 1;
+ 
+    {

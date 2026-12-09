@@ -1,0 +1,27 @@
+From 4de74a516f56551d90d8d0701086e4525b724856 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:10:53 -0500
+Subject: [PATCH 05/11] Legion HUD: larger default fonts (rows and frametime
+ 10, power and FPS 15)
+
+---
+ src/overlay_params.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index e9f0089..b5fb18b 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -949,9 +949,9 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_bar_width = 23;
+    params->legion_bar_height = 10;
+    params->legion_bar_radius = 2;
+-   params->legion_row_font = 7;
+-   params->legion_big_font = 12;
+-   params->legion_small_font = 5;
++   params->legion_row_font = 10;
++   params->legion_big_font = 15;
++   params->legion_small_font = 10;
+    params->legion_pad_x = 5;
+    params->legion_pad_y = 3;
+    params->legion_col_gap = 6;

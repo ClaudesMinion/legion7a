@@ -193,6 +193,22 @@ kbdlight fan      # the current mode's fan curve and both fans now
 
 Then open **Legion 7a** from the application menu.
 
+## Optional: the in-game HUD (Arch)
+
+Legion HUD is the overlay the Performance page controls: CPU and GPU load and
+temperature, SoC power, FPS and frametime. It's a patched MangoHud that installs
+only its own Vulkan layer, so it sits alongside a stock `mangohud`.
+
+```sh
+cd legion7a/packaging/arch-hud
+makepkg -si
+```
+
+This installs `legion7a-hud` and `lib32-legion7a-hud` (for 32-bit games on
+Proton). Then turn on **Load the HUD into games** on the Performance page and log
+out and back in. The HUD is loaded below frame-generation layers such as
+lsfg-vk, so its FPS counts generated frames.
+
 ## Updating
 
 - **Arch package:** run `makepkg -si` again in `packaging/arch`.

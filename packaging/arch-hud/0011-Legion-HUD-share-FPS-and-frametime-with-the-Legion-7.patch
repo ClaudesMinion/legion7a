@@ -1,0 +1,100 @@
+From 9aa33a3b97c3e9f33fdbb70f7d22c9b858f5e505 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:26:50 -0500
+Subject: [PATCH 11/11] Legion HUD: share FPS and frametime with the Legion 7a
+ app
+
+Each game showing the HUD writes "<program>\t<fps>\t<ms>" to
+$XDG_RUNTIME_DIR/legion7a-hud/<pid> every FPS window. The 'not in the
+game list' note drops to debug, since every Vulkan program loads the layer.
+---
+ src/blacklist.cpp  |  2 +-
+ src/hud_legion.cpp | 29 +++++++++++++++++++++++++++++
+ src/overlay.cpp    |  1 +
+ src/overlay.h      |  1 +
+ 4 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/src/blacklist.cpp b/src/blacklist.cpp
+index 0dceeaa..91c5db4 100644
+--- a/src/blacklist.cpp
++++ b/src/blacklist.cpp
+@@ -152,7 +152,7 @@ static bool check_blacklisted() {
+             static bool told = false;
+             if (!told) {
+                 told = true;
+-                SPDLOG_INFO("'{}' is not in the Legion HUD game list", proc_name);
++                SPDLOG_DEBUG("'{}' is not in the Legion HUD game list", proc_name);
+             }
+             return true;
+         }
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index cde3d9d..63b5697 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -15,6 +15,9 @@
+ #include <fstream>
+ #include <string>
+ #include <glob.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include "blacklist.h"
+ 
+ #include "overlay.h"
+ #include "overlay_params.h"
+@@ -81,6 +84,32 @@ void legion_update_soc_power()
+    }
+ }
+ 
++// Share this game's FPS with the Legion 7a app: $XDG_RUNTIME_DIR/legion7a-hud/<pid>
++// holds "<program>\t<fps>\t<frametime ms>", rewritten every FPS window. The
++// app ignores files whose process has gone.
++void legion_publish(double fps, double frametime_ms)
++{
++   static std::string dir, path, tmp;
++   if (path.empty()) {
++      const char* rt = getenv("XDG_RUNTIME_DIR");
++      if (!rt || !*rt)
++         return;
++      dir = std::string(rt) + "/legion7a-hud";
++      mkdir(dir.c_str(), 0700);
++      path = dir + "/" + std::to_string(getpid());
++      tmp = path + ".tmp";
++   }
++   {
++      std::ofstream f(tmp, std::ios::trunc);
++      if (!f)
++         return;
++      char line[64];
++      snprintf(line, sizeof line, "\t%.1f\t%.2f\n", fps, frametime_ms);
++      f << global_proc_name << line;
++   }
++   rename(tmp.c_str(), path.c_str());
++}
++
+ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& window_size)
+ {
+    ImFont* font = ImGui::GetFont();
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index 2ebac54..96f7fa0 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -273,6 +273,7 @@ void update_hud_info_with_frametime(struct swapchain_stats& sw_stats, const stru
+       sw_stats.fps = 1000000000.0 * sw_stats.n_frames_since_update / elapsed;
+       if (sw_stats.n_frames_since_update)
+          sw_stats.avg_frametime_ms = elapsed / 1000000.0 / sw_stats.n_frames_since_update;
++      legion_publish(sw_stats.fps, sw_stats.avg_frametime_ms);
+ 
+       if (real_params->enabled[OVERLAY_PARAM_ENABLED_time]) {
+          std::time_t t = std::time(nullptr);
+diff --git a/src/overlay.h b/src/overlay.h
+index 3f039cc..215f20e 100644
+--- a/src/overlay.h
++++ b/src/overlay.h
+@@ -157,6 +157,7 @@ void overlay_end_frame();
+ void position_layer(struct swapchain_stats& data, const struct overlay_params& params, const ImVec2& window_size);
+ void render_imgui(swapchain_stats& data, struct overlay_params& params, ImVec2& window_size, bool is_vulkan);
+ void legion_update_soc_power();
++void legion_publish(double fps, double frametime_ms);
+ void render_legion_hud(swapchain_stats& data, const overlay_params& params, ImVec2& window_size);
+ void update_hud_info(struct swapchain_stats& sw_stats, const struct overlay_params& params, uint32_t vendorID);
+ void update_hud_info_with_frametime(struct swapchain_stats& sw_stats, const struct overlay_params& params, uint32_t vendorID, uint64_t frametime_ns);

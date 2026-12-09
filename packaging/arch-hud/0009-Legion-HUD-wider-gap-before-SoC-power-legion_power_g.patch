@@ -1,0 +1,105 @@
+From eaa9d22face46e958d295a18a2fc41ae4b5200c6 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:18:30 -0500
+Subject: [PATCH 09/11] Legion HUD: wider gap before SoC power
+ (legion_power_gap=16); whole watts
+
+---
+ src/hud_legion.cpp     | 11 ++++++-----
+ src/overlay_params.cpp |  2 ++
+ src/overlay_params.h   |  2 ++
+ 3 files changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index 7d39420..dbd17bd 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -1,6 +1,6 @@
+ // Legion HUD layout: the one design this overlay draws.
+ //
+-//   CPU [###42%   ]  71°C   48.6 W    60 FPS
++//   CPU [###42%   ]  71°C     49 W    60 FPS
+ //   GPU [######87%]  64°C             16.7 ms
+ //
+ // Two rows (CPU, GPU) with a load bar, the percentage drawn over it and the
+@@ -88,6 +88,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const float row_f = p.legion_row_font * s, big_f = p.legion_big_font * s, small_f = p.legion_small_font * s;
+    const float pad_x = p.legion_pad_x * s, pad_y = p.legion_pad_y * s;
+    const float col_gap = p.legion_col_gap * s, row_gap = p.legion_row_gap * s;
++   const float power_gap = p.legion_power_gap * s;
+    const float bar_w = p.legion_bar_width * s, bar_h = p.legion_bar_height * s;
+    const float row_h = std::max(bar_h, row_f);
+    const float rows_h = row_h * 2 + row_gap;
+@@ -102,7 +103,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    snprintf(gpu_pct, sizeof gpu_pct, "%d%%", gpu_load);
+    snprintf(cpu_t, sizeof cpu_t, "%d\xc2\xb0" "C", d.cpu_temp);
+    snprintf(gpu_t, sizeof gpu_t, "%d\xc2\xb0" "C", d.gpu_temp);
+-   snprintf(soc, sizeof soc, "%.1f W", soc_w);
++   snprintf(soc, sizeof soc, "%.0f W", soc_w);
+    snprintf(fps, sizeof fps, "%d FPS", int(data.fps + 0.5));
+    snprintf(ft, sizeof ft, "%.1f ms", data.avg_frametime_ms);
+ 
+@@ -111,12 +112,12 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const float c1 = std::max(text_w(font, row_f, "CPU"), text_w(font, row_f, "GPU"));
+    const float c2 = bar_w;
+    const float c3 = std::max({text_w(font, row_f, "88\xc2\xb0" "C"), text_w(font, row_f, cpu_t), text_w(font, row_f, gpu_t)});
+-   const float c4 = std::max(text_w(font, big_f, "88.8 W"), text_w(font, big_f, soc));
++   const float c4 = std::max(text_w(font, big_f, "88 W"), text_w(font, big_f, soc));
+    const float c5 = std::max({text_w(font, big_f, "88 FPS"), text_w(font, big_f, fps), text_w(font, small_f, ft)});
+ 
+    const float fps_top = pad_y + (rows_h - big_f) / 2;
+    const float ft_top = fps_top + big_f + 1 * s;
+-   const float box_w = pad_x * 2 + c1 + c2 + c3 + c4 + c5 + col_gap * 4;
++   const float box_w = pad_x * 2 + c1 + c2 + c3 + c4 + c5 + col_gap * 3 + power_gap;
+    const float box_h = std::max(pad_y * 2 + rows_h, ft_top + small_f + 1 * s);
+    window_size = ImVec2(box_w, box_h);
+ 
+@@ -130,7 +131,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    dl->AddRectFilled(o, ImVec2(o.x + box_w, o.y + box_h), legion_col(p.legion_bg_color, p.legion_bg_alpha), p.legion_radius * s);
+ 
+    const float x1 = o.x + pad_x, x2 = x1 + c1 + col_gap, x3 = x2 + c2 + col_gap;
+-   const float x4 = x3 + c3 + col_gap, x5 = x4 + c4 + col_gap;
++   const float x4 = x3 + c3 + power_gap, x5 = x4 + c4 + col_gap;
+    auto row = [&](float top, const char* label, int load, const char* pct, const char* temp) {
+       const float ty = top + (row_h - row_f) / 2;
+       dl->AddText(font, row_f, ImVec2(x1, ty), text, label);
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index 704448d..d1da713 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -589,6 +589,7 @@ parse_ftrace(const char *str) {
+ #define parse_legion_pad_y(s) parse_float(s)
+ #define parse_legion_col_gap(s) parse_float(s)
+ #define parse_legion_row_gap(s) parse_float(s)
++#define parse_legion_power_gap(s) parse_float(s)
+ #define parse_legion_bg_color(s) parse_color(s)
+ #define parse_legion_text_color(s) parse_color(s)
+ #define parse_legion_bar_color(s) parse_color(s)
+@@ -956,6 +957,7 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_pad_y = 3;
+    params->legion_col_gap = 6;
+    params->legion_row_gap = 2;
++   params->legion_power_gap = 16;
+    params->legion_bg_color = 0x020202;
+    params->legion_text_color = 0xffffff;
+    params->legion_bar_color = 0xff5800;
+diff --git a/src/overlay_params.h b/src/overlay_params.h
+index 872794b..55dfc8b 100644
+--- a/src/overlay_params.h
++++ b/src/overlay_params.h
+@@ -225,6 +225,7 @@ struct Tracepoint;
+    OVERLAY_PARAM_CUSTOM(legion_pad_x)               \
+    OVERLAY_PARAM_CUSTOM(legion_pad_y)               \
+    OVERLAY_PARAM_CUSTOM(legion_col_gap)             \
++   OVERLAY_PARAM_CUSTOM(legion_power_gap)                   \
+    OVERLAY_PARAM_CUSTOM(legion_row_gap)             \
+    OVERLAY_PARAM_CUSTOM(legion_bg_color)            \
+    OVERLAY_PARAM_CUSTOM(legion_text_color)          \
+@@ -335,6 +336,7 @@ struct overlay_params {
+    float legion_pad_y;
+    float legion_col_gap;
+    float legion_row_gap;
++   float legion_power_gap;
+    unsigned legion_bg_color;
+    unsigned legion_text_color;
+    unsigned legion_bar_color;
