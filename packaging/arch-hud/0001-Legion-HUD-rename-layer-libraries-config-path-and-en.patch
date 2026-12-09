@@ -1,7 +1,7 @@
 From 22b26cfdc691b88c048abf05088d75ab12735bf7 Mon Sep 17 00:00:00 2001
 From: Dave Holland <ClaudesMinion@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:01:07 -0500
-Subject: [PATCH 01/11] Legion HUD: rename layer, libraries, config path and
+Subject: [PATCH 01/12] Legion HUD: rename layer, libraries, config path and
  environment variables
 
 Installs only the Vulkan layer, as VK_LAYER_LEGION7A_hud_<arch> in

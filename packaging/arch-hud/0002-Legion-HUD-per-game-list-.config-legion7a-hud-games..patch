@@ -1,7 +1,7 @@
 From fb60819fecf6862e4e7bb3f4673de3280dc4facf Mon Sep 17 00:00:00 2001
 From: Dave Holland <ClaudesMinion@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:01:27 -0500
-Subject: [PATCH 02/11] Legion HUD: per-game list
+Subject: [PATCH 02/12] Legion HUD: per-game list
  (~/.config/legion7a/hud-games.conf)
 
 Like lsfg-vk's active_in: the HUD only draws for programs named in the

@@ -12,7 +12,7 @@
 pkgbase=legion7a-hud
 pkgname=('legion7a-hud' 'lib32-legion7a-hud')
 _mangover=0.8.4
-pkgver=0.8.4.1
+pkgver=0.8.4.2
 pkgrel=1
 pkgdesc="Legion 7a in-game HUD: CPU/GPU load and temperature, SoC power, FPS (MangoHud-based Vulkan layer)"
 arch=('x86_64')
@@ -39,8 +39,9 @@ source=("mangohud::git+https://github.com/flightlessmango/MangoHud.git#tag=v$_ma
         "0008-Legion-HUD-load-bars-40x16-to-fit-14px-text.patch"
         "0009-Legion-HUD-wider-gap-before-SoC-power-legion_power_g.patch"
         "0010-Legion-HUD-power-as-49w.patch"
-        "0011-Legion-HUD-share-FPS-and-frametime-with-the-Legion-7.patch")
-sha256sums=('SKIP'
+        "0011-Legion-HUD-share-FPS-and-frametime-with-the-Legion-7.patch"
+        "0012-Legion-HUD-LEGION_HUD-1-0-override-OpenGL-HUD-and-th.patch")
+sha256sums=('128af27b2098d15fa17fa01671c88c73bfd03d2d6dfc804e69902f0df82aa657'
             'c5fbc5dcab1d46064001c3b84d7a88812985cde7e0e9ced03f5677bec1ba502a'
             '1586508029a7d0670dfcb2d97575dcdc242d3868a259742b69f100801ab4e16b'
             'ae878e732330ea1048f90d7e117c40c0cd2a6fb8ae5492c7955818ce3aaade6c'
@@ -48,17 +49,18 @@ sha256sums=('SKIP'
             '372eb525103ecb4e3a04d030b2a9778ebc67853bbdc82ce6747de3757d432ad9'
             '24f772c688f6b8a6e19d7efc10e4923a04a915f13d487b08b83553aa62ae1708'
             '1c6b1462066a5452fa50c1da1dd47fed841f28232972c82d778f2962936568c7'
-            '7451b120d4285ba375fd5e9d66197811687c0d5b65b704b07dae52fa9768726f'
-            'fe9c170df2ed066ac6520518c901cbc01fbbd6f7e7fb188d0657fd5f64f09f67'
-            '56c8e4f383f07156ff9e6256ea83860d41830ed2098d1647f09c699ab56f0cc1'
-            'fcd73fecac1de16fa6aa0ce674ea7f69bca3e5da06b85c9dbda094db9f9ad748'
-            'c9c16f4c3e48e34c43b253f8b41a04f3e55085baf9bc882761e512b3f0b2776f'
-            'b406cc7e31b1c07504f75c6abd45d97a1518ad036b7355f6f0a68e8c8eea9abe'
-            'bd960d12a47960bc3f9a441ca1e9e9d70c17409e18c2d4921b61b7b70e133a3e'
-            '88bf39f8e8f48310190af7181433c4329d1522b7d52ab919132b0a2d5cec59ae'
-            '975f6d049f815b2bccd6ff3b933dce337b2e320d7d111335432358e0bad7e88f'
-            '372cd77af06dcc1ee95d8f8cd95b72fdf9db1443e323674c892e8dce9dc16fac'
-            'c2118f9e87df9025e6c5dce2258f6f4fb8b1781667bb5d0c8e33e3492d8651be')
+            '4e50e9719b6f23349f1a43939f60e4b9d8c5415082ef1416464d0625e8aa9120'
+            '050a46a4a9581de10ae529c0893ff16af9e65a908925fdde406eab70c1202d53'
+            '0509c359000651762de3f972b915a553faf74b817cf040227543b6e90f41b201'
+            'd86364fc4a2607627098d0b6e9dc2dadccabdc58aa2a58f18492f3afc8e860d8'
+            'f507fa2c83db7bd2d81db010397d6d0cb15d7c9336e9763fa1eb9fab73c498e6'
+            'dadb9ca075b52ae627799aab03e687ef90cb152d43caa1cb7f3c70c394f2d688'
+            '90390701ae71cf743215ebea51a1d0acbfa778b392318d973fe3a25909e0eb5e'
+            '1604dfc1966788cc75b71d08ce9f53a1b9d3ec99e82ae2f978dc80b78dd77759'
+            'a914e3049a9d1d732edca3c1b869752b95083b6c5d02e599d2c9c94d0fa35820'
+            '011c1f5e62b06c9b9cf44d48a00d24e20a5d45d80dc1ea15ed2b8baeecb3da6e'
+            'cf3dae5e2bdf15b1bc1c813a7f3fcfd427c20a839115012f496fa64ad0378aba'
+            'd90fa93ad01850fc231637e39fcfeda801047ff0195d71f9c847063898be3f91')
 
 _options=(-Dwith_xnvctrl=disabled -Dwith_nvml=disabled -Dtests=disabled -Dmangoplot=disabled
           -Dinclude_doc=false -Dmangoapp=false -Dmangohudctl=false)
@@ -91,8 +93,9 @@ build() {
   meson compile -C build32
 }
 
-# Each installs /usr/lib{,32}/legion7a-hud/libLegionHud.so and its manifest in
-# /usr/share/vulkan/explicit_layer.d (LegionHud.x86_64.json, LegionHud.x86.json).
+# Each installs /usr/lib{,32}/legion7a-hud/ (the Vulkan layer, and the OpenGL shim and HUD)
+# and its layer manifest in /usr/share/vulkan/explicit_layer.d. The legion-hud launcher
+# (/usr/bin) comes with the 64-bit package.
 package_legion7a-hud() {
   depends=('glibc' 'gcc-libs' 'libx11' 'wayland' 'dbus' 'libxkbcommon' 'vulkan-icd-loader')
   optdepends=('legion7a-git: the Performance page that turns the HUD on and styles it'
@@ -106,5 +109,6 @@ package_lib32-legion7a-hud() {
   depends=('legion7a-hud' 'lib32-glibc' 'lib32-gcc-libs' 'lib32-libx11' 'lib32-wayland'
            'lib32-dbus' 'lib32-libxkbcommon' 'lib32-vulkan-icd-loader')
   meson install -C build32 --destdir "$pkgdir" --no-rebuild
+  rm -r "$pkgdir/usr/bin"
   install -Dm644 mangohud/LICENSE -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

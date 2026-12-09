@@ -2189,9 +2189,11 @@ class PerformancePage(QWidget):
         self.hud_on = ui.ToggleSwitch("Load the HUD into games (from your next login)")
         self.hud_on.setChecked(core.hud_enabled())
         self.hud_on.toggled.connect(self._set_enabled)
-        self.all_games = ui.ToggleSwitch("Show it in every Vulkan and Proton game")
+        self.all_games = ui.ToggleSwitch("Global Enable")
         self.all_games.setChecked(core.load_hud_games()[0])
         self.all_games.toggled.connect(self._set_all_games)
+        self.all_games.setToolTip("Show the HUD in every Vulkan and Proton game. Off: only in games\n"
+                                  "launched with LEGION_HUD=1 %command% or legion-hud %command%.")
         self.hud_state = ui.set_role(QLabel(), "status")
         self.hud_state.setWordWrap(True)
         ol.addWidget(self.hud_on)
@@ -2224,7 +2226,7 @@ class PerformancePage(QWidget):
 
     def _update_hud_state(self):
         if not core.hud_installed():
-            msg = "<b>The Legion HUD layer isn't installed.</b> Build and install it from hud/ first."
+            msg = "<b>The Legion HUD layer isn't installed.</b> Install it with makepkg -si in packaging/arch-hud."
         elif core.hud_enabled() and not core.hud_active_now():
             msg = "Log out and back in to load it into games (Steam included)."
         elif not core.hud_enabled() and core.hud_active_now():

@@ -1,7 +1,7 @@
 From 788ca4d065cacfc2786c49870010c3345bef9696 Mon Sep 17 00:00:00 2001
 From: Dave Holland <ClaudesMinion@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:03:36 -0500
-Subject: [PATCH 03/11] Legion HUD: draw the Legion layout and average
+Subject: [PATCH 03/12] Legion HUD: draw the Legion layout and average
  frametime
 
 hud_legion.cpp draws the agreed two-row design (CPU/GPU load bars with

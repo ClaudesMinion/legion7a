@@ -1,7 +1,7 @@
 From 4e00cb66584ceb0599379a7a731b26084e0b1b38 Mon Sep 17 00:00:00 2001
 From: Dave Holland <ClaudesMinion@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:14:15 -0500
-Subject: [PATCH 06/11] Legion HUD: don't force CPU power sensing (unused;
+Subject: [PATCH 06/12] Legion HUD: don't force CPU power sensing (unused;
  fails on Strix Halo)
 
 ---

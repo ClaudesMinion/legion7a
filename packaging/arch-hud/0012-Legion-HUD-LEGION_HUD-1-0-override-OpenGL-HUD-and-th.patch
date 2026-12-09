@@ -1,0 +1,202 @@
+From 6d6fcc35d301722f74e255aea058a7058158ed1f Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:52:59 -0500
+Subject: [PATCH 12/12] Legion HUD: LEGION_HUD=1/0 override, OpenGL HUD and the
+ legion-hud launcher
+
+LEGION_HUD=1 shows the HUD in a program and LEGION_HUD=0 hides it, whatever
+the game list says. The OpenGL shim and library are renamed (LegionHud_shim,
+LegionHud_opengl) and installed, and legion-hud <program> runs a program with
+the Vulkan layer (below frame generation) and the OpenGL shim preloaded.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bin/legion-hud.in | 31 +++++++++++++++++++++++++++++++
+ src/blacklist.cpp |  8 ++++++++
+ src/gl/shim.c     | 12 ++++++------
+ src/meson.build   | 15 ++++++++-------
+ src/real_dlsym.c  |  4 ++--
+ 5 files changed, 55 insertions(+), 15 deletions(-)
+ create mode 100644 bin/legion-hud.in
+
+diff --git a/bin/legion-hud.in b/bin/legion-hud.in
+new file mode 100644
+index 0000000..0b8e2b5
+--- /dev/null
++++ b/bin/legion-hud.in
+@@ -0,0 +1,31 @@
++#!/bin/sh
++# legion-hud: run a program with the Legion HUD, whatever the app's switches say.
++#   legion-hud <program> [args]        (Steam launch options: legion-hud %command%)
++# Vulkan: the layer is added through VK_INSTANCE_LAYERS, which places it below
++# frame-generation layers such as lsfg-vk so its FPS counts generated frames.
++# OpenGL: the shim is preloaded and loads the OpenGL HUD when the program uses GL.
++# LEGION_HUD=1 makes it draw even if the program isn't in the game list.
++
++if [ "$#" -eq 0 ]; then
++    echo "Usage: $(basename "$0") <program> [args]"
++    exit 1
++fi
++if [ "$1" = "--version" ]; then
++    echo @version@
++    exit 0
++fi
++
++LAYERS="VK_LAYER_LEGION7A_hud_x86_64:VK_LAYER_LEGION7A_hud_x86"
++case ":${VK_INSTANCE_LAYERS-}:" in
++    (*:VK_LAYER_LEGION7A_hud_x86_64:*) ;;
++    (*) VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}$LAYERS" ;;
++esac
++
++# $LIB lets the dynamic linker pick the 32- or 64-bit shim for each process.
++SHIM="@ld_libdir_mangohud@libLegionHud_shim.so"
++case ":${LD_PRELOAD-}:" in
++    (*:$SHIM:*) ;;
++    (*) LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}$SHIM" ;;
++esac
++
++exec env LEGION_HUD=1 VK_INSTANCE_LAYERS="$VK_INSTANCE_LAYERS" LD_PRELOAD="$LD_PRELOAD" "$@"
+diff --git a/src/blacklist.cpp b/src/blacklist.cpp
+index 91c5db4..e922bc4 100644
+--- a/src/blacklist.cpp
++++ b/src/blacklist.cpp
+@@ -2,6 +2,7 @@
+ #include <string>
+ #include <algorithm>
+ #include <cctype>
++#include <cstring>
+ #include <fstream>
+ #include <spdlog/spdlog.h>
+ #include <filesystem.h>
+@@ -148,6 +149,13 @@ static bool check_blacklisted() {
+             noted = true;
+             note_seen_program(proc_name);
+         }
++        // LEGION_HUD=1 shows the HUD in this program and LEGION_HUD=0 hides it,
++        // whatever the game list says (a per-game launch option).
++        const char* force = getenv("LEGION_HUD");
++        if (force && !strcmp(force, "0"))
++            return true;
++        if (force && !strcmp(force, "1"))
++            return false;
+         if (!in_legion_game_list(proc_name)) {
+             static bool told = false;
+             if (!told) {
+diff --git a/src/gl/shim.c b/src/gl/shim.c
+index 3b039ef..5544c07 100644
+--- a/src/gl/shim.c
++++ b/src/gl/shim.c
+@@ -61,7 +61,7 @@ static bool load_adjacent_opengl_lib(void)
+ 
+     *slash = '\0';
+ 
+-    if (asprintf(&lib, "%s/libMangoHud_opengl.so", location) < 0)
++    if (asprintf(&lib, "%s/libLegionHud_opengl.so", location) < 0)
+     {
+         fprintf(stderr, "shim: asprintf: %s\n", strerror(errno));
+         return false;
+@@ -85,7 +85,7 @@ static void loadMangoHud() {
+     if (mangoHudLoaded) return;
+ 
+     // allow user to load custom mangohud libs (useful for testing)
+-    char *libs = getenv("MANGOHUD_OPENGL_LIBS");
++    char *libs = getenv("LEGION_HUD_OPENGL_LIBS");
+     char *lib = NULL;
+ 
+     if (libs)
+@@ -120,11 +120,11 @@ static void loadMangoHud() {
+ 
+     if (!mangoHudLoaded)
+     {
+-        handle = dlopen("${ORIGIN}/libMangoHud_opengl.so", RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
++        handle = dlopen("${ORIGIN}/libLegionHud_opengl.so", RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+         if (handle) mangoHudLoaded = true;
+         else
+         {
+-            fprintf(stderr, "shim: Failed to load from ${ORIGIN}/libMangoHud_opengl.so: %s\n", dlerror());
++            fprintf(stderr, "shim: Failed to load from ${ORIGIN}/libLegionHud_opengl.so: %s\n", dlerror());
+             handle = RTLD_NEXT;
+         }
+     }
+@@ -263,9 +263,9 @@ void* dlsym(void *handle, const char *name)
+ {
+     save_and_consume_real_dlerror();
+     // const char* dlsym_enabled = getenv("MANGOHUD_DLSYM");
+-    const char* dlsym_RTLD_DEFAULT_env = getenv("MANGOHUD_DLSYM_RTLD_DEFAULT_FIX");
++    const char* dlsym_RTLD_DEFAULT_env = getenv("LEGION_HUD_DLSYM_RTLD_DEFAULT_FIX");
+     const bool enable_RTLD_DEFAULT_experimental_fix = dlsym_RTLD_DEFAULT_env ? dlsym_RTLD_DEFAULT_env[0] == '1' : false;
+-    const char* dlsym_RTLD_NEXT_env = getenv("MANGOHUD_DLSYM_RTLD_NEXT_BAD_FIX");
++    const char* dlsym_RTLD_NEXT_env = getenv("LEGION_HUD_DLSYM_RTLD_NEXT_BAD_FIX");
+     const bool enable_RTLD_NEXT_experimental_fix = dlsym_RTLD_NEXT_env ? dlsym_RTLD_NEXT_env[0] == '1' : false;
+     void* is_angle = real_dlsym(handle, "eglStreamPostD3DTextureANGLE");
+     // Consume error message if there was an error
+diff --git a/src/meson.build b/src/meson.build
+index a4f16e8..9550c40 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -229,7 +229,7 @@ mangohud_shared_lib = shared_library(
+ )
+ 
+ mangohud_opengl_shared_lib = shared_library(
+-  'MangoHud_opengl',
++  'LegionHud_opengl',
+   mangohud_version,
+   opengl_files,
+   vklayer_files,
+@@ -259,7 +259,7 @@ mangohud_opengl_shared_lib = shared_library(
+   link_args : link_args,
+   link_with: mangohud_static_lib,
+   install_dir : libdir_mangohud,
+-  install: false
++  install: true
+ )
+ 
+ if get_option('mangoapp')
+@@ -311,7 +311,7 @@ mangoapp = executable(
+ endif
+ if is_unixy
+   mangohud_shim = shared_library(
+-    'MangoHud_shim',
++    'LegionHud_shim',
+     files(
+       'gl/shim.c',
+       'real_dlsym.c',
+@@ -328,7 +328,7 @@ if is_unixy
+     ],
+     include_directories : [inc_common],
+     install_dir : libdir_mangohud,
+-    install: false
++    install: true
+   )
+ endif
+ 
+@@ -340,10 +340,11 @@ configure_file(input : 'mangohud.json.in',
+   install_tag : 'runtime',
+ )
+ 
+-configure_file(input : '../bin/mangohud.in',
+-  output : 'mangohud',
++configure_file(input : '../bin/legion-hud.in',
++  output : 'legion-hud',
+   configuration : conf_data,
+-  install : false,
++  install : true,
++  install_mode : 'rwxr-xr-x',
+   install_dir : get_option('bindir'),
+   install_tag : 'scripts',
+ )
+diff --git a/src/real_dlsym.c b/src/real_dlsym.c
+index 3f1abd9..12a6775 100644
+--- a/src/real_dlsym.c
++++ b/src/real_dlsym.c
+@@ -31,8 +31,8 @@ static void get_real_functions()
+         "*ld-musl-*.so*",
+     };
+ 
+-    print_dlopen = getenv("MANGOHUD_DEBUG_DLOPEN") != NULL;
+-    print_dlsym = getenv("MANGOHUD_DEBUG_DLSYM") != NULL;
++    print_dlopen = getenv("LEGION_HUD_DEBUG_DLOPEN") != NULL;
++    print_dlsym = getenv("LEGION_HUD_DEBUG_DLSYM") != NULL;
+ 
+     for (size_t i = 0; i < sizeof(libs) / sizeof(*libs); i++)
+     {

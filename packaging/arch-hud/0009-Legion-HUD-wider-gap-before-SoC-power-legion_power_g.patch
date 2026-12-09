@@ -1,7 +1,7 @@
 From eaa9d22face46e958d295a18a2fc41ae4b5200c6 Mon Sep 17 00:00:00 2001
 From: Dave Holland <ClaudesMinion@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:18:30 -0500
-Subject: [PATCH 09/11] Legion HUD: wider gap before SoC power
+Subject: [PATCH 09/12] Legion HUD: wider gap before SoC power
  (legion_power_gap=16); whole watts
 
 ---

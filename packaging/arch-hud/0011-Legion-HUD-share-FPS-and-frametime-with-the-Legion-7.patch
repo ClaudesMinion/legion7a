@@ -1,7 +1,7 @@
 From 9aa33a3b97c3e9f33fdbb70f7d22c9b858f5e505 Mon Sep 17 00:00:00 2001
 From: Dave Holland <ClaudesMinion@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:26:50 -0500
-Subject: [PATCH 11/11] Legion HUD: share FPS and frametime with the Legion 7a
+Subject: [PATCH 11/12] Legion HUD: share FPS and frametime with the Legion 7a
  app
 
 Each game showing the HUD writes "<program>\t<fps>\t<ms>" to
