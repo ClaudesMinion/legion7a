@@ -91,7 +91,8 @@ and Balanced only)
 
 **Fan control** (a curve for each power mode, on both fans)
 - A 4-point fan curve (CPU temperature to fan speed, 1700-5700 RPM) for each
-  power mode, turned on per mode (all off at first), edited by
+  power mode, turned on per mode (all off at first; the default follows the
+  firmware's own fan table: 44 °C 2300, 62 °C 3200, 70 °C 4900, 74 °C 5700 RPM), edited by
   dragging points on a graph or with the sliders. Between points the fan
   follows the straight line; below the first and above the last it holds flat.
 - Temperature smoothing 1-10 s: the curve uses the average CPU temperature

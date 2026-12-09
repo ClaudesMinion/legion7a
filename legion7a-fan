@@ -20,6 +20,7 @@ so the app sets both. The call goes through the acpi_call module, and only on
 the models below, where the method was read from the firmware and tested.
 """
 import os
+import signal
 import subprocess
 import sys
 
@@ -113,6 +114,10 @@ def main(argv):
             print(e, file=sys.stderr)
         return 1
     if argv == ["serve"]:
+        # The service's reload signals are for the service only; sudo passes on any that
+        # reach it, and their default action would end this helper mid-curve.
+        for sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
         print("ok ready", flush=True)
         for line in sys.stdin:
             try:
