@@ -78,7 +78,12 @@ def percent_to_level(percent: int) -> int:
     return max(1, round(percent * BRIGHTNESS_LEVELS / 100))
 
 
-DEFAULT_PROFILE = {"enabled": True, "builtin": False, "color": "#FFFFFF", "brightness": 100}
+# The Fn+Q power light's brightness: 4 levels (its colour always follows the power
+# mode). None = leave it as the firmware has it.
+POWER_LIGHT_LEVELS = 4
+
+DEFAULT_PROFILE = {"enabled": True, "builtin": False, "color": "#FFFFFF", "brightness": 100,
+                   "power_light": None}
 DEFAULT_CONFIG = {
     "profiles": {
         "ac": dict(DEFAULT_PROFILE),
@@ -274,7 +279,49 @@ def normalize_profile(p: dict) -> dict:
     out["color"] = f"#{r:02X}{g:02X}{b:02X}"
     out["enabled"] = bool(out["enabled"])
     out["builtin"] = bool(out["builtin"])
+    try:
+        pl = None if out["power_light"] is None else int(out["power_light"])
+    except (TypeError, ValueError):
+        pl = None
+    out["power_light"] = pl if pl is None else max(1, min(POWER_LIGHT_LEVELS, pl))
     return out
+
+
+def power_light_level():
+    """The Fn+Q power light's brightness level (1-4), read through the root helper, or None."""
+    import subprocess
+    helper = root_helper(FAN_HELPER)
+    if not helper:
+        return None
+    try:
+        r = subprocess.run(["sudo", "-n", helper, "light", "get"], capture_output=True, text=True,
+                           timeout=10)
+        return int(r.stdout.strip()) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def set_power_light(level: int):
+    """Set the Fn+Q power light's brightness (1-4). The firmware ignores it unless the
+    BIOS setting for the power button light allows it."""
+    import subprocess
+    level = max(1, min(POWER_LIGHT_LEVELS, int(level)))
+    helper = root_helper(FAN_HELPER)
+    if not helper:
+        raise KbdLightError(f"{FAN_HELPER} isn't installed, so the power light can't be set")
+    if DRY_RUN:
+        print(f"[dry-run] sudo -n {helper} light set {level}", file=sys.stderr)
+        return
+    try:
+        r = subprocess.run(["sudo", "-n", helper, "light", "set", str(level)], capture_output=True,
+                           text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise KbdLightError(f"power light: {e}") from None
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout).strip()
+        if "password" in msg:
+            msg = f"sudo needs the legion7a sudoers rule for {FAN_HELPER}"
+        raise KbdLightError(f"power light: {msg or 'could not set it'}")
 
 
 def load_config() -> dict:
@@ -340,7 +387,15 @@ def apply_profile(profile: dict):
 
 def apply_current() -> str:
     name = current_profile_name()
-    apply_profile(load_config()["profiles"][name])
+    p = load_config()["profiles"][name]
+    try:
+        apply_profile(p)
+    finally:  # the power light doesn't depend on the keyboard being found
+        if p.get("power_light") is not None:
+            try:
+                set_power_light(p["power_light"])
+            except KbdLightError as e:
+                print(f"kbdlight: {e}", file=sys.stderr)
     return name
 
 

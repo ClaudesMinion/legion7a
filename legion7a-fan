@@ -1,15 +1,23 @@
 #!/usr/bin/python3 -I
-"""Set or read the Legion 7a's fans through the Lenovo firmware, for both fans.
+"""Set or read the Legion 7a's fans, and the Fn+Q power light's brightness,
+through the Lenovo firmware.
 
 Run as root (the app calls it through sudo):
 
     legion7a-fan get FAN          print fan FAN's speed in RPM
     legion7a-fan set FAN RPM      set fan FAN to RPM (0 = back to the firmware)
+    legion7a-fan light get        print the power light's brightness level (1-4)
+    legion7a-fan light set LEVEL  set it (1 = dimmest, 4 = full)
     legion7a-fan serve            the same as lines on stdin ("get 2", "set 2 3000"),
                                   one reply line each ("ok 3000" / "error ..."),
                                   so the service needs one sudo, not one per change
 
 FAN is 1 (left) or 2 (right). RPM is 0 or 1700-5700 in steps of 100.
+
+The power light (the Fn+Q light on the power button) is light 4 of the
+firmware's lighting method (\\_SB.GZFD.WMAF): its colour follows the power
+mode, its brightness takes 4 levels. The firmware ignores the level unless the
+BIOS setting for the power button light allows it.
 
 Linux's lenovo_wmi_other driver offers fan 1 only: the firmware's capability
 list marks fan 2 unsupported, but its WMI method (\\_SB.GZFD.WMAE, Lenovo
@@ -26,7 +34,11 @@ import sys
 
 MODELS = ("83V9",)  # Legion 7 15ASH11 / Legion 7a 15" Gen 11
 METHOD = "\\_SB.GZFD.WMAE"
+LIGHT_METHOD = "\\_SB.GZFD.WMAF"
 GET, SET = 0x11, 0x12
+LIGHT_GET, LIGHT_SET = 1, 2
+LIGHT_ID = 4  # the power light
+LIGHT_LEVELS = (1, 2, 3, 4)
 FANS = (1, 2)
 RPM_MIN, RPM_MAX, RPM_STEP = 1700, 5700, 100
 CALL = "/proc/acpi/call"
@@ -53,17 +65,42 @@ def load_acpi_call():
             raise FanError("the acpi_call kernel module isn't available (install acpi_call-dkms)")
 
 
-def call(method_id, payload: bytes) -> int:
+def raw_call(line) -> str:
     with open(CALL, "w") as f:
-        f.write(f"{METHOD} 0 {method_id:#x} b{payload.hex()}")
+        f.write(line)
     with open(CALL) as f:
         out = f.read().strip("\0\n ")
     if out.startswith("Error"):
         raise FanError(f"firmware call failed: {out}")
+    return out
+
+
+def call(method_id, payload: bytes) -> int:
+    out = raw_call(f"{METHOD} 0 {method_id:#x} b{payload.hex()}")
     try:
         return int(out, 0)
     except ValueError:
         raise FanError(f"unexpected firmware reply: {out!r}") from None
+
+
+def light_level() -> int:
+    """The power light's level: the firmware answers {state, level} as a buffer."""
+    out = raw_call(f"{LIGHT_METHOD} 0 {LIGHT_GET} {LIGHT_ID}")
+    try:
+        return int(out.strip("{}").split(",")[1], 0)
+    except (IndexError, ValueError):
+        raise FanError(f"unexpected firmware reply: {out!r}") from None
+
+
+def set_light(level) -> int:
+    try:
+        level = int(level)
+    except ValueError:
+        level = None
+    if level not in LIGHT_LEVELS:
+        raise FanError("the power light's level must be 1-4")
+    raw_call(f"{LIGHT_METHOD} 0 {LIGHT_SET} b{bytes([LIGHT_ID, 0, level]).hex()}")
+    return level
 
 
 def feature(fan: int) -> bytes:
@@ -91,13 +128,17 @@ def parse_rpm(s):
 
 
 def run(args) -> int:
+    if args == ["light", "get"]:
+        return light_level()
+    if len(args) == 3 and args[:2] == ["light", "set"]:
+        return set_light(args[2])
     if len(args) == 2 and args[0] == "get":
         return call(GET, feature(parse_fan(args[1])))
     if len(args) == 3 and args[0] == "set":
         fan, rpm = parse_fan(args[1]), parse_rpm(args[2])
         call(SET, feature(fan) + rpm.to_bytes(4, "little"))
         return rpm
-    raise FanError("usage: get FAN | set FAN RPM")
+    raise FanError("usage: get FAN | set FAN RPM | light get | light set LEVEL")
 
 
 def main(argv):
@@ -130,7 +171,7 @@ def main(argv):
         return 0
     except (FanError, OSError) as e:
         print(e, file=sys.stderr)
-        return 1 if argv[:1] in (["get"], ["set"]) else 2
+        return 1 if argv[:1] in (["get"], ["set"], ["light"]) else 2
 
 
 if __name__ == "__main__":

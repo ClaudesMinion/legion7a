@@ -6,6 +6,8 @@
   kbdlight off                     lights off
   kbdlight builtin                 hand control back to the keyboard's own effects
   kbdlight profile NAME [--color HEX] [--brightness N] [--on|--off] [--builtin|--host]
+                   [--power-light 1-4 | --no-power-light]
+                                   edit a saved profile (power light: the Fn+Q light's brightness)
   kbdlight status                  show device, power source and profiles
   kbdlight tune                    show per-mode tuning for AC and battery
   kbdlight tune set MODE [--ac|--battery] [--on|--off] [--sustained W] [--slow W] [--fast W] [--undervolt N | --no-undervolt]
@@ -114,6 +116,11 @@ def main():
     h = p.add_mutually_exclusive_group()
     h.add_argument("--builtin", dest="builtin", action="store_const", const=True)
     h.add_argument("--host", dest="builtin", action="store_const", const=False)
+    pl = p.add_mutually_exclusive_group()
+    pl.add_argument("--power-light", type=int, choices=range(1, core.POWER_LIGHT_LEVELS + 1),
+                    metavar="1-4", help="the Fn+Q power light's brightness (needs the BIOS setting)")
+    pl.add_argument("--no-power-light", dest="power_light", action="store_const", const=0,
+                    help="leave the power light as the firmware has it")
 
     args = ap.parse_args()
     try:
@@ -130,15 +137,15 @@ def main():
         elif args.cmd == "profile":
             cfg = core.load_config()
             prof = cfg["profiles"][args.name]
-            for key in ("color", "brightness", "enabled", "builtin"):
+            for key in ("color", "brightness", "enabled", "builtin", "power_light"):
                 val = getattr(args, key)
                 if val is not None:
-                    prof[key] = val
+                    prof[key] = val or None if key == "power_light" else val
             cfg["profiles"][args.name] = core.normalize_profile(prof)
             core.save_config(cfg)
             print(f"{args.name}: {cfg['profiles'][args.name]}")
             if core.current_profile_name() == args.name:
-                core.apply_profile(cfg["profiles"][args.name])
+                core.apply_current()
         elif args.cmd == "tune":
             if args.tcmd == "set":
                 src = args.source or core.current_source()

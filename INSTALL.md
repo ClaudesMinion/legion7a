@@ -168,8 +168,8 @@ What `system-install.sh` does as root:
   (root-owned). It takes no arguments and only sets the firmware's one-time
   next start (UEFI BootNext) to Windows Boot Manager.
 - Installs the fan helper as `/usr/local/lib/legion7a/legion7a-fan`
-  (root-owned). It only sets or reads fan 1 or 2, to 0 or 1700-5700 RPM,
-  through `acpi_call`, and only on the 83V9.
+  (root-owned). It only sets or reads fan 1 or 2, to 0 or 1700-5700 RPM, and
+  the power light's brightness (1-4), through `acpi_call`, and only on the 83V9.
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.

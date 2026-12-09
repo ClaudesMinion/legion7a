@@ -146,6 +146,13 @@ and Balanced only)
 - Colour by hex, 8 brightness steps, on/off, or hand back to the keyboard's own
   effects; separate AC and battery profiles applied automatically.
 
+**Power light** (the Fn+Q light on the power button)
+- Its brightness in 4 steps, beside the keyboard's on the Keyboard page, kept in
+  the same AC and battery profiles. Its colour always follows the power mode.
+- Set through the firmware's lighting method by the `legion7a-fan` helper. The
+  firmware ignores it unless the BIOS setting for the power button light allows
+  it; left unset, the light stays as the firmware has it.
+
 **The two keys beside the up arrow** (Page Up and Page Down)
 - On the Keyboard page, next to a drawing of the arrow keys: each can stay as it
   is, become another key (Home, End, Insert, Delete, Print Screen), a media key
@@ -199,7 +206,7 @@ systemctl --user restart kbdlightd
 | `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Display, Keyboard, System pages) |
 | `legion7a-keymap` | Root helper (run through sudo) that remaps the two keys beside the up arrow |
 | `legion7a-bootnext` | Root helper (run through sudo) that sets Windows as the next start, once |
-| `legion7a-fan` | Root helper (run through sudo) that sets and reads the right fan, which the kernel driver leaves out |
+| `legion7a-fan` | Root helper (run through sudo) that sets and reads the right fan, which the kernel driver leaves out, and the power light's brightness |
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
