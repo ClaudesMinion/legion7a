@@ -1144,15 +1144,20 @@ def select_mode(mode: str):
             raise KbdLightError(f"could not leave {fw}: {e}") from None
 
 
-# --- Fan curve (Extreme mode only) ------------------------------------------
-# The kernel's lenovo_wmi_other driver exposes the fans as one hwmon channel:
-# fan1_target takes an RPM (0 = firmware control), within fan1_min..fan1_max in
-# steps of fan1_div. The firmware lists one fan, but a target drives both fans
-# and overrides the firmware's own fan control (tested on the 15ASH11). The service drives fan1 from a 4-point curve while
-# Extreme mode is active, and hands it back (0) whenever it stops.
+# --- Fan curves (one per power mode) ----------------------------------------
+# The laptop has two fans. The kernel's lenovo_wmi_other driver offers only the
+# left one (fan 1) as hwmon: fan1_target takes an RPM (0 = firmware control),
+# within fan1_min..fan1_max in steps of fan1_div. The firmware's capability list
+# marks the right fan (fan 2) unsupported, but its WMI method sets and reads it
+# like fan 1; the root helper legion7a-fan does that through acpi_call. Setting
+# one fan alone is worse than none: in Extreme the firmware then runs the other
+# at full speed. So the service drives both fans from a 4-point curve while a
+# mode with its curve turned on is active, and hands both back (0) whenever it
+# stops. Without the helper the curves stay off.
 
 FAN_HWMON_NAME = "lenovo_wmi_other"
-FAN_MODES = (EXTREME,)
+FAN_MODES = TUNING_MODES
+FAN_HELPER = "legion7a-fan"           # root helper for the right fan (fan 2)
 FAN_POINTS = 4
 FAN_TEMP_RANGE = (30, 100)
 FAN_RPM_FALLBACK = (1700, 5700, 100)  # measured min / max / step, if the driver can't say
@@ -1160,7 +1165,7 @@ FAN_POLL_MS = 1000                    # how often the service reads the temperat
 FAN_SMOOTH_RANGE = (1, 10)            # seconds of readings the curve averages (1 = latest only)
 FAN_STUCK_MARGIN = 800                # RPM above the target that counts as not obeyed
 FAN_STUCK_S = 30                      # ... for this many seconds: the service asks again
-DEFAULT_FAN = {"enabled": True, "smooth": 5,
+DEFAULT_FAN = {"enabled": False, "smooth": 5,
                "points": [[55, 1700], [62, 2500], [75, 4500], [88, 5700]]}
 
 
@@ -1213,6 +1218,86 @@ def fan_supported() -> bool:
 def fan_writable() -> bool:
     h = fan_hwmon()
     return bool(h) and os.access(h / "fan1_target", os.W_OK)
+
+
+def fan2_helper():
+    """The right fan's root helper (legion7a-fan), or None if it isn't installed."""
+    return root_helper(FAN_HELPER)
+
+
+def fan2_speed():
+    """The right fan's RPM, read through the root helper, or None."""
+    import subprocess
+    helper = fan2_helper()
+    if not helper:
+        return None
+    try:
+        r = subprocess.run(["sudo", "-n", helper, "get", "2"], capture_output=True, text=True, timeout=10)
+        return int(r.stdout.strip()) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+class FanHelper:
+    """legion7a-fan kept running in its "serve" mode for the service, so all its
+    right-fan writes and reads take one sudo instead of one each."""
+
+    def __init__(self):
+        self.proc = None
+
+    def open(self):
+        import subprocess
+        if self.proc is not None:
+            return
+        helper = fan2_helper()
+        if helper is None:
+            raise KbdLightError(f"{FAN_HELPER} isn't installed, so the right fan can't be set")
+        if DRY_RUN:
+            print(f"[dry-run] sudo -n {helper} serve", file=sys.stderr)
+            return
+        self.proc = subprocess.Popen(["sudo", "-n", helper, "serve"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     bufsize=1)
+        first = self.proc.stdout.readline().strip()
+        if first != "ok ready":
+            err = first.removeprefix("error ").strip() or self.proc.stderr.read().strip()
+            self.close()
+            if "password" in err:
+                err = f"sudo needs the legion7a sudoers rule for {FAN_HELPER}"
+            raise KbdLightError(f"right fan: {err or 'helper did not start'}")
+
+    def _ask(self, line) -> int:
+        if DRY_RUN:
+            print(f"[dry-run] {FAN_HELPER}: {line}", file=sys.stderr)
+            return 0
+        if self.proc is None:
+            raise KbdLightError("right fan: helper not running")
+        try:
+            self.proc.stdin.write(line + "\n")
+            reply = self.proc.stdout.readline().strip()
+        except OSError as e:
+            reply = f"error {e}"
+        if not reply.startswith("ok "):
+            if not reply:
+                self.close()
+            raise KbdLightError(f"right fan: {reply.removeprefix('error ') or 'helper stopped'}")
+        return int(reply[3:])
+
+    def set(self, rpm: int) -> int:
+        return self._ask(f"set 2 {int(rpm)}")
+
+    def get(self) -> int:
+        return self._ask("get 2")
+
+    def close(self):
+        if self.proc is None:
+            return
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - it's going either way
+            self.proc.kill()
+        self.proc = None
 
 
 def set_fan_target(rpm: int):
@@ -1319,7 +1404,7 @@ def load_fan(mode=EXTREME):
         raw = json.loads(CONFIG_FILE.read_text()).get("fan", {})
     except (FileNotFoundError, ValueError, OSError):
         raw = {}
-    if mode not in raw and len(raw) == 1:
+    if mode == EXTREME and mode not in raw and len(raw) == 1:
         return normalize_fan(next(iter(raw.values())))  # older settings: the one curve saved
     return normalize_fan(raw.get(mode))
 

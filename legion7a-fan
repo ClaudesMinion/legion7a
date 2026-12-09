@@ -1,0 +1,132 @@
+#!/usr/bin/python3 -I
+"""Set or read the Legion 7a's fans through the Lenovo firmware, for both fans.
+
+Run as root (the app calls it through sudo):
+
+    legion7a-fan get FAN          print fan FAN's speed in RPM
+    legion7a-fan set FAN RPM      set fan FAN to RPM (0 = back to the firmware)
+    legion7a-fan serve            the same as lines on stdin ("get 2", "set 2 3000"),
+                                  one reply line each ("ok 3000" / "error ..."),
+                                  so the service needs one sudo, not one per change
+
+FAN is 1 (left) or 2 (right). RPM is 0 or 1700-5700 in steps of 100.
+
+Linux's lenovo_wmi_other driver offers fan 1 only: the firmware's capability
+list marks fan 2 unsupported, but its WMI method (\\_SB.GZFD.WMAE, Lenovo
+"Other" method) sets and reads it like fan 1 (feature id 0x0403000N, EC command
+0xD1 with the fan number; measured on the Legion 7 15ASH11). In the firmware's
+max-power (Extreme) profile, setting fan 1 alone sends fan 2 to full speed,
+so the app sets both. The call goes through the acpi_call module, and only on
+the models below, where the method was read from the firmware and tested.
+"""
+import os
+import subprocess
+import sys
+
+MODELS = ("83V9",)  # Legion 7 15ASH11 / Legion 7a 15" Gen 11
+METHOD = "\\_SB.GZFD.WMAE"
+GET, SET = 0x11, 0x12
+FANS = (1, 2)
+RPM_MIN, RPM_MAX, RPM_STEP = 1700, 5700, 100
+CALL = "/proc/acpi/call"
+
+
+class FanError(Exception):
+    pass
+
+
+def check_model():
+    try:
+        with open("/sys/class/dmi/id/product_name") as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    if name not in MODELS:
+        raise FanError(f"model {name or '?'} isn't one this helper knows (only {', '.join(MODELS)})")
+
+
+def load_acpi_call():
+    if not os.path.exists(CALL):
+        r = subprocess.run(["modprobe", "acpi_call"], capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(CALL):
+            raise FanError("the acpi_call kernel module isn't available (install acpi_call-dkms)")
+
+
+def call(method_id, payload: bytes) -> int:
+    with open(CALL, "w") as f:
+        f.write(f"{METHOD} 0 {method_id:#x} b{payload.hex()}")
+    with open(CALL) as f:
+        out = f.read().strip("\0\n ")
+    if out.startswith("Error"):
+        raise FanError(f"firmware call failed: {out}")
+    try:
+        return int(out, 0)
+    except ValueError:
+        raise FanError(f"unexpected firmware reply: {out!r}") from None
+
+
+def feature(fan: int) -> bytes:
+    return (0x04030000 | fan).to_bytes(4, "little")
+
+
+def parse_fan(s):
+    try:
+        fan = int(s)
+    except ValueError:
+        fan = None
+    if fan not in FANS:
+        raise FanError(f"fan must be one of {FANS}")
+    return fan
+
+
+def parse_rpm(s):
+    try:
+        rpm = int(s)
+    except ValueError:
+        raise FanError("RPM must be a number") from None
+    if rpm != 0 and not (RPM_MIN <= rpm <= RPM_MAX and rpm % RPM_STEP == 0):
+        raise FanError(f"RPM must be 0 or {RPM_MIN}-{RPM_MAX} in steps of {RPM_STEP}")
+    return rpm
+
+
+def run(args) -> int:
+    if len(args) == 2 and args[0] == "get":
+        return call(GET, feature(parse_fan(args[1])))
+    if len(args) == 3 and args[0] == "set":
+        fan, rpm = parse_fan(args[1]), parse_rpm(args[2])
+        call(SET, feature(fan) + rpm.to_bytes(4, "little"))
+        return rpm
+    raise FanError("usage: get FAN | set FAN RPM")
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        print("legion7a-fan must run as root", file=sys.stderr)
+        return 1
+    try:
+        check_model()
+        load_acpi_call()
+    except FanError as e:
+        if argv[:1] == ["serve"]:
+            print(f"error {e}", flush=True)
+        else:
+            print(e, file=sys.stderr)
+        return 1
+    if argv == ["serve"]:
+        print("ok ready", flush=True)
+        for line in sys.stdin:
+            try:
+                print(f"ok {run(line.split())}", flush=True)
+            except (FanError, OSError) as e:
+                print(f"error {e}", flush=True)
+        return 0
+    try:
+        print(run(argv))
+        return 0
+    except (FanError, OSError) as e:
+        print(e, file=sys.stderr)
+        return 1 if argv[:1] in (["get"], ["set"]) else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

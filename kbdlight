@@ -14,9 +14,9 @@
                     (default: the current power source; battery has power-saver and balanced only)
   kbdlight tune apply [MODE]       apply tuning now (default: current mode, current power source)
   kbdlight tune verify [STEPS]     measure that a CO offset really lowers core voltage (default -10)
-  kbdlight fan                     show the Extreme mode fan curve and the fan now
-  kbdlight fan set [--on|--off] [--smooth 1-10] [--point N TEMP RPM]...
-                                   edit the Extreme mode fan curve (points 1-4)
+  kbdlight fan [--mode MODE]       show a mode's fan curve (default: the current mode) and the fans now
+  kbdlight fan set [--mode MODE] [--on|--off] [--smooth 1-10] [--point N TEMP RPM]...
+                                   edit a mode's fan curve (points 1-4); it runs both fans
   kbdlight power [MODE]            show or set power mode (power-saver|balanced|performance|extreme)
   kbdlight charge [MODE]           show or set the battery charge mode (standard|rapid|conservation)
   kbdlight system [--fn-lock on|off] [--usb-charging on|off]
@@ -86,9 +86,11 @@ def main():
     ta = tsub.add_parser("apply")
     ta.add_argument("mode", nargs="?", choices=list(core.TUNING_MODES))
 
-    fa = sub.add_parser("fan", help="Extreme mode fan curve")
+    fa = sub.add_parser("fan", help="per-mode fan curves")
+    fa.add_argument("--mode", choices=list(core.FAN_MODES))
     fsub = fa.add_subparsers(dest="fan_cmd")
     fs = fsub.add_parser("set")
+    fs.add_argument("--mode", dest="set_mode", choices=list(core.FAN_MODES))
     fg = fs.add_mutually_exclusive_group()
     fg.add_argument("--on", dest="enabled", action="store_const", const=True)
     fg.add_argument("--off", dest="enabled", action="store_const", const=False)
@@ -213,7 +215,10 @@ def main():
         elif args.cmd == "fan":
             if not core.fan_supported():
                 raise core.KbdLightError("no Lenovo fan control found")
-            f = core.load_fan()
+            mode = getattr(args, "set_mode", None) or args.mode or core.effective_mode()
+            if mode not in core.FAN_MODES:
+                raise core.KbdLightError(f"{mode} has no fan curve")
+            f = core.load_fan(mode)
             if args.fan_cmd == "set":
                 if args.enabled is not None:
                     f["enabled"] = args.enabled
@@ -225,18 +230,22 @@ def main():
                     f["points"][n - 1] = [temp, rpm]
                     f["points"] = core.fan_curve_ladder(f["points"], n - 1, 0)
                     f["points"] = core.fan_curve_ladder(f["points"], n - 1, 1)
-                core.save_fan(f)
+                core.save_fan(f, mode)
                 core.notify_service_fan()
-                f = core.load_fan()
-            print(f"Extreme mode fan curve: {'on' if f['enabled'] else 'off'}, "
+                f = core.load_fan(mode)
+            print(f"{core.TUNING_LABELS[mode]} mode fan curve: {'on' if f['enabled'] else 'off'}, "
                   f"temperature averaged over {f['smooth']} s")
             for i, (temp, rpm) in enumerate(f["points"], 1):
                 print(f"  point {i}: {temp:3} °C -> {rpm} RPM")
-            target = core.fan_target()
-            print(f"Now: CPU {core.cpu_temp():.0f} °C, fans {core.fan_speed()} RPM "
-                  f"({f'curve, target {target} RPM' if target else 'firmware control'})")
+            target, right = core.fan_target(), core.fan2_speed()
+            print(f"Now: CPU {core.cpu_temp():.0f} °C, fans {core.fan_speed()} RPM left"
+                  + (f", {right} RPM right" if right is not None else "")
+                  + f" ({f'curve, target {target} RPM' if target else 'firmware control'})")
             if not core.fan_writable():
                 print("Note: fan1_target isn't writable yet; install 72-legion7a-settings.rules")
+            elif right is None:
+                print("Note: the right fan can't be reached (needs the legion7a-fan helper and "
+                      "acpi_call-dkms), so the curves stay off")
         elif args.cmd == "power":
             if args.mode:
                 core.select_mode(args.mode)
