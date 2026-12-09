@@ -61,7 +61,9 @@ class ProfileEditor(QWidget):
 
         # Brightness: 8 steps, drawn as rising bars (same value()/setValue()/valueChanged as before).
         self.slider = ui.LevelBars(core.BRIGHTNESS_LEVELS)
-        self.bri_label = ui.set_role(QLabel(), "value")
+        # The Fn+Q power light: 4 steps, the same bars. Untouched = the firmware's level.
+        self.light = ui.LevelBars(core.POWER_LIGHT_LEVELS)
+        self._light_set = False
 
         self.preview = ui.KeyboardPreview()
         preview_box = QGroupBox("Preview")
@@ -78,20 +80,21 @@ class ProfileEditor(QWidget):
         lf.addLayout(color_row)
         lf.addStretch()
 
+        def level_column(title, bars):
+            col = QVBoxLayout()
+            col.setSpacing(10)
+            col.addWidget(bars)
+            col.addWidget(ui.set_role(QLabel(title), "muted"), 0, Qt.AlignHCenter)
+            return col
+
         bri_box = QGroupBox("Brightness")
         bf = QVBoxLayout(bri_box)
-        bf.setSpacing(10)
         bf.addStretch()
-        head = QHBoxLayout()
-        head.addStretch()
-        head.addWidget(self.bri_label)
-        bf.addLayout(head)
-        bf.addWidget(self.slider)
-        ends = QHBoxLayout()
-        ends.addWidget(ui.set_role(QLabel("Dim"), "muted"))
-        ends.addStretch()
-        ends.addWidget(ui.set_role(QLabel("Full"), "muted"))
-        bf.addLayout(ends)
+        both = QHBoxLayout()
+        both.setSpacing(26)
+        both.addLayout(level_column("Keyboard", self.slider), 2)
+        both.addLayout(level_column("Power Button", self.light), 1)
+        bf.addLayout(both)
         bf.addStretch()
 
         cols = QHBoxLayout()
@@ -110,13 +113,22 @@ class ProfileEditor(QWidget):
         self.builtin.toggled.connect(self._changed)
         self.hex.textEdited.connect(self._changed)
         self.slider.valueChanged.connect(self._changed)
+        self.light.valueChanged.connect(self._light_changed)
 
     def set_profile(self, p):
         self.enabled.setChecked(p["enabled"])
         self.builtin.setChecked(p["builtin"])
         self.hex.setText(p["color"])
         self.slider.setValue(max(1, core.percent_to_level(p["brightness"])))
+        self.light.blockSignals(True)
+        self.light.setValue(p.get("power_light") or core.POWER_LIGHT_LEVELS)
+        self.light.blockSignals(False)
+        self._light_set = p.get("power_light") is not None
         self._refresh()
+
+    def _light_changed(self, *_):
+        self._light_set = True
+        self._changed()
 
     def profile(self):
         """Current values, or None if the hex field isn't a full colour yet."""
@@ -126,13 +138,13 @@ class ProfileEditor(QWidget):
                 "builtin": self.builtin.isChecked(),
                 "color": self.hex.text(),
                 "brightness": core.level_to_percent(self.slider.value()),
+                "power_light": self.light.value() if self._light_set else None,
             })
         except ValueError:
             return None
 
     def _refresh(self):
         lv = self.slider.value()
-        self.bri_label.setText(f"{lv}/{core.BRIGHTNESS_LEVELS} ({core.level_to_percent(lv)}%)")
         own = not self.builtin.isChecked()
         self.enabled.setEnabled(own)
         on = own and self.enabled.isChecked()
@@ -1933,6 +1945,7 @@ class KeyboardPage(QWidget):
         self._preview_timer = QTimer(self, singleShot=True, interval=120)
         self._preview_timer.timeout.connect(self._preview)
         self._pending = None
+        self._light_shown = None  # power light level last previewed
 
         self.tabs.setCurrentIndex(0 if core.on_ac_power() else 1)
         self._show_status()
@@ -1958,6 +1971,9 @@ class KeyboardPage(QWidget):
         if p is None:
             return
         try:
+            if p["power_light"] is not None and p["power_light"] != self._light_shown:
+                core.set_power_light(p["power_light"])
+                self._light_shown = p["power_light"]
             core.apply_profile(p)
             self._show_status("Previewing (not saved).")
         except (core.KbdLightError, OSError) as e:
@@ -1982,6 +1998,7 @@ class KeyboardPage(QWidget):
         self._apply_saved("Saved." + keys_msg)
 
     def _apply_saved(self, msg=""):
+        self._light_shown = None
         try:
             name = core.apply_current()
             self._show_status(f"{msg} Applied {name} profile.".strip())

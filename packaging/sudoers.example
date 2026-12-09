@@ -5,8 +5,8 @@
 # list of key names and writes only /etc/udev/hwdb.d/90-legion7a-keys.hwdb);
 # legion7a-bootnext takes no arguments and only sets UEFI BootNext to the
 # Windows Boot Manager entry, for the Restart into Windows button;
-# legion7a-fan sets or reads fan 1 or 2 only, to 0 or 1700-5700 RPM, through
-# acpi_call and only on the 83V9 (the fan curves need the right fan);
+# legion7a-fan sets or reads fan 1 or 2 only, to 0 or 1700-5700 RPM, and the
+# power light's brightness (1-4), through acpi_call and only on the 83V9;
 # scxctl switches the CPU scheduler (the polkit rule normally covers that).
 #
 # The package installs this as /etc/sudoers.d/legion7a and removes it again on
