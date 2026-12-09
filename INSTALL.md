@@ -209,6 +209,13 @@ Proton). Then turn on **Load the HUD into games** on the Performance page and lo
 out and back in. The HUD is loaded below frame-generation layers such as
 lsfg-vk, so its FPS counts generated frames.
 
+**Global Enable** shows it in every Vulkan and Proton game. With it off, choose
+games in their Steam launch options:
+
+- `LEGION_HUD=1 %command%` shows it in that game, `LEGION_HUD=0 %command%` hides it.
+- `legion-hud %command%` runs the game with the HUD whatever the switches say,
+  and is the way to get it in native OpenGL games.
+
 ## Updating
 
 - **Arch package:** run `makepkg -si` again in `packaging/arch`.
