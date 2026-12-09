@@ -19,13 +19,16 @@ Power mode changes from anywhere (KDE, plug/unplug, the app) are written to the
 firmware here, once, so the Fn+Q light follows; tuned's own firmware writes are
 disabled in the legion-* profiles.
 
-In Extreme mode only, it runs the user's fan curve: every second it reads the CPU
-temperature and sets the fans to the curve's speed for the average of the last
-1-10 s of readings (the user's smoothing setting). If the fans keep running
-well above that speed for 30 s, it sends the speed again. That
-is the one timer it keeps; it runs only while Extreme mode is active, and the
-fan goes back to firmware control whenever it stops (leaving Extreme, suspend,
-service stop, errors).
+In each power mode whose fan curve the user turned on, it runs that curve on
+both fans: every second it reads the CPU temperature and sets the fans to the
+curve's speed for the average of the last 1-10 s of readings (the user's
+smoothing setting). If either fan keeps running well above that speed for 30 s,
+it sends the speed again. That is the one timer it keeps; it runs only while
+such a mode is active, and the fans go back to firmware control whenever it
+stops (a mode without a curve, suspend, service stop, errors). The right fan
+goes through the root helper legion7a-fan (one sudo, kept running); without
+it, the curves stay off, since one fan alone makes the firmware run the other
+flat out.
 
 Display: a few seconds after a plug / unplug, and 10 s after start-up, it applies
 that power source's display settings (refresh rate, adaptive sync, HDR, backlight
@@ -60,14 +63,17 @@ def apply(reason):
 
 
 class FanCurve:
-    """Drives the fans from the Extreme mode curve (one target sets both fans)."""
+    """Drives both fans from the active power mode's curve: the left fan through
+    the kernel driver, the right one through the root helper legion7a-fan."""
 
     def __init__(self, GLib):
         self.GLib = GLib
         self.poll_id = None
+        self.mode = None        # the mode whose curve runs
         self.sent = None        # last RPM we wrote (None: firmware in control)
         self.cfg = None
-        self.cfg_mtime = None
+        self.cfg_key = None     # (mode, config file mtime) self.cfg was read for
+        self.right = core.FanHelper()
         self.history = []       # recent temperature readings, one a second
         self.high_for = 0       # seconds the fans have run well above what we asked
         self.reasserted = False
@@ -80,18 +86,29 @@ class FanCurve:
             mtime = core.CONFIG_FILE.stat().st_mtime
         except OSError:
             mtime = None
-        if self.cfg is None or mtime != self.cfg_mtime:
-            self.cfg, self.cfg_mtime = core.load_fan(core.EXTREME), mtime
+        if self.cfg is None or self.cfg_key != (self.mode, mtime):
+            self.cfg, self.cfg_key = core.load_fan(self.mode), (self.mode, mtime)
         return self.cfg
 
     def update(self, mode):
         """Called after every settled mode change / tuning apply."""
-        if mode == core.EXTREME and self._load()["enabled"]:
+        if mode not in core.FAN_MODES:
+            self.stop()
+            return
+        if mode != self.mode:
+            self.mode, self.cfg = mode, None
+            if self.active() and self._load()["enabled"]:
+                log(f"fan curve: now {core.TUNING_LABELS[mode]} mode's curve")
+        if self._load()["enabled"]:
             self.start()
         else:
-            if mode == core.EXTREME and not self.active():
-                log("fan curve is turned off in the settings: firmware controls the fan")
-            self.stop()
+            self.stop(f"turned off for {core.TUNING_LABELS[mode]}")
+
+    def _set(self, rpm):
+        """Both fans to `rpm` (0: back to the firmware). The right fan first: with
+        only the left one set, the firmware runs the right one at full speed."""
+        self.right.set(rpm)
+        return core.set_fan_target(rpm)
 
     def start(self):
         if self.active():
@@ -102,7 +119,13 @@ class FanCurve:
         if not core.fan_writable():
             log("fan curve: fan1_target not writable (install 72-legion7a-settings.rules)")
             return
-        log("fan curve on (Extreme mode)")
+        try:
+            self.right.open()
+        except core.KbdLightError as e:
+            # One fan alone makes the other run flat out: leave both to the firmware.
+            log(f"fan curve not started: {e}")
+            return
+        log(f"fan curve on ({core.TUNING_LABELS[self.mode]} mode, both fans)")
         self.history = []
         self.high_for, self.reasserted = 0, False
         self.poll_id = self.GLib.timeout_add(core.FAN_POLL_MS, self._tick)
@@ -114,30 +137,32 @@ class FanCurve:
             self.GLib.source_remove(self.poll_id)
             self.poll_id = None
         if self.sent is not None:
-            try:
-                core.set_fan_target(0)
-            except core.KbdLightError as e:
-                log(f"fan curve: could not hand the fan back to the firmware: {e}")
+            for name, hand_back in (("right", self.right.set), ("left", core.set_fan_target)):
+                try:
+                    hand_back(0)
+                except core.KbdLightError as e:
+                    log(f"fan curve: could not hand the {name} fan back to the firmware: {e}")
         self.sent = None
+        self.right.close()
         if was:
-            log(f"fan curve off{f' ({reason})' if reason else ''}: firmware controls the fan")
+            log(f"fan curve off{f' ({reason})' if reason else ''}: firmware controls the fans")
 
     def _check_obeyed(self, target):
         """The firmware sometimes keeps the fans fast after it took them over (seen
         after a mode switch), while still reporting our target as set. We
-        only write on a change, so ask again when the fans have run well above the
-        target for a while (longer than they take to spin down)."""
-        rpm = core.fan_speed()
-        if rpm is None or rpm <= target + core.FAN_STUCK_MARGIN:
+        only write on a change, so ask again when either fan has run well above
+        the target for a while (longer than they take to spin down)."""
+        rpms = [core.fan_speed(), self.right.get()]
+        if all(r is None or r <= target + core.FAN_STUCK_MARGIN for r in rpms):
             self.high_for, self.reasserted = 0, False
             return
         self.high_for += 1
         if self.high_for >= core.FAN_STUCK_S:
             if not self.reasserted:  # once per episode, not every 30 s
-                log(f"fan curve: fans at {rpm} RPM for {core.FAN_STUCK_S} s, {target} RPM "
-                    "asked for: asking again")
+                log(f"fan curve: fans at {rpms[0]} / {rpms[1]} RPM for {core.FAN_STUCK_S} s, "
+                    f"{target} RPM asked for: asking again")
             self.reasserted = True
-            self.sent = core.set_fan_target(target)
+            self.sent = self._set(target)
             self.high_for = 0
 
     def _tick(self):
@@ -156,7 +181,7 @@ class FanCurve:
             lo, hi, step = core.fan_range()
             target = max(lo, min(hi, round(core.fan_curve_rpm(cfg["points"], temp) / step) * step))
             if target != self.sent:
-                self.sent = core.set_fan_target(target)
+                self.sent = self._set(target)
                 self.high_for = 0
             else:
                 self._check_obeyed(target)
@@ -429,7 +454,7 @@ def main():
         except dbus.DBusException as e:
             log(f"could not show popup: {e}")
         if left == core.EXTREME:
-            fan.stop("left Extreme mode")
+            fan.stop("left Extreme mode")  # tune() starts the next mode's curve, if it has one
         if left:
             log(f"{core.TUNING_LABELS[left]} off")
         if entered:

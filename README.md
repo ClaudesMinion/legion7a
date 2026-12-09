@@ -42,7 +42,7 @@ system. Other BIOS or EC versions may change firmware behaviour.
 |---|---|
 | ![Extreme tuning](docs/screenshots/tuning-extreme.png) | ![Battery tuning](docs/screenshots/tuning-battery.png) |
 
-| Fan Control: Extreme mode | Display |
+| Fan Control | Display |
 |---|---|
 | ![Fan Control tab](docs/screenshots/fan-control.png) | ![Display page](docs/screenshots/display.png) |
 
@@ -65,7 +65,7 @@ system. Other BIOS or EC versions may change firmware behaviour.
 - At login the mode KDE's energy settings pick wins, and the firmware is set to
   match it.
 - One consistency check 3 s after the last change; no polling (the one
-  exception is the Extreme mode fan curve, below).
+  exception is a running fan curve, below).
 
 **Per-mode tuning**, kept separately for AC and battery (battery: Power saver
 and Balanced only)
@@ -89,8 +89,9 @@ and Balanced only)
   sent: ryzenadj talks to the chip's power controller without coordinating with
   the graphics driver, and a collision there can freeze the laptop.
 
-**Fan control** (Extreme mode only)
-- A 4-point fan curve (CPU temperature to fan speed, 1700-5700 RPM), edited by
+**Fan control** (a curve for each power mode, on both fans)
+- A 4-point fan curve (CPU temperature to fan speed, 1700-5700 RPM) for each
+  power mode, turned on per mode (all off at first), edited by
   dragging points on a graph or with the sliders. Between points the fan
   follows the straight line; below the first and above the last it holds flat.
 - Temperature smoothing 1-10 s: the curve uses the average CPU temperature
@@ -99,12 +100,18 @@ and Balanced only)
   and the fans rise and fall smoothly with real changes. Once a reading reaches
   the curve's top point, the fans go straight to that speed without waiting
   for the average.
-- The service reads the temperature once a second, but only while Extreme mode
-  is active and the curve is on. If the fans keep running well above the curve's
-  speed for 30 s, it sends the speed again. Leaving Extreme, suspend, stopping the service
-  or any error hands the fan straight back to the firmware.
-- The curve overrides the firmware's fan control while it runs. All other modes
-  keep the firmware's fan behaviour.
+- The service reads the temperature once a second, but only while a mode with
+  its curve on is active. If either fan keeps running well above the curve's
+  speed for 30 s, it sends the speed again. Switching to a mode without a curve,
+  suspend, stopping the service or any error hands both fans straight back to
+  the firmware.
+- Both fans get the curve's speed. The kernel driver only offers the left fan:
+  the firmware's capability list marks the right one unsupported, though its
+  WMI method sets it like the left one. A small root helper, `legion7a-fan`,
+  sets it through the `acpi_call` module (`acpi_call-dkms`). Setting the left
+  fan alone is worse than nothing (in Extreme the firmware then runs the right
+  one at full speed), so without the helper the curves stay off.
+- Modes with their curve off keep the firmware's fan behaviour.
 
 **Display** (separate AC and battery settings, switched on plug / unplug)
 - Refresh rate, adaptive sync (Never / Always / Automatic), HDR with wide colour,
@@ -153,7 +160,8 @@ and Balanced only)
 
 - Lenovo Legion 7 15ASH11 (83V9), AMD Ryzen AI Max
 - A recent kernel with the `lenovo-wmi-gamezone` and `lenovo-wmi-other` drivers
-  (tested on 7.3; fan control needs `lenovo-wmi-other`'s fan support)
+  (tested on 7.3; fan control needs `lenovo-wmi-other`'s fan support and
+  `acpi_call-dkms` for the right fan)
 - KDE Plasma 6 (mode-change popups; `kscreen-doctor` and KDE's energy settings
   for the Display page)
 - Optional: `scxctl` (sched_ext schedulers, e.g. CachyOS's `scx-tools`) for the
@@ -190,6 +198,7 @@ systemctl --user restart kbdlightd
 | `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Display, Keyboard, System pages) |
 | `legion7a-keymap` | Root helper (run through sudo) that remaps the two keys beside the up arrow |
 | `legion7a-bootnext` | Root helper (run through sudo) that sets Windows as the next start, once |
+| `legion7a-fan` | Root helper (run through sudo) that sets and reads the right fan, which the kernel driver leaves out |
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
@@ -199,7 +208,7 @@ systemctl --user restart kbdlightd
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
 | `72-legion7a-settings.rules` | Lets `wheel` set the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
-| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap, legion7a-bootnext) and the polkit rule for the CPU scheduler |
+| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap, legion7a-bootnext, legion7a-fan) and the polkit rule for the CPU scheduler |
 
 ## Licence
 

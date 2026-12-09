@@ -31,11 +31,13 @@ the app relies on are there:
 ```sh
 cat /sys/class/platform-profile/*/name     # should list lenovo-wmi-gamezone
 ls /sys/class/firmware-attributes/         # should list lenovo-wmi-other-0
-grep -l lenovo_wmi_other /sys/class/hwmon/*/name   # fan control (Extreme mode)
+grep -l lenovo_wmi_other /sys/class/hwmon/*/name   # fan control
 ```
 
 If the first two are missing, update the kernel first. If only the fan check
-finds nothing, everything except the Fan Control tab works.
+finds nothing, everything except the Fan Control tab works. The fan curves also
+need `acpi_call-dkms` (on Arch and CachyOS, not plain `acpi_call`, which pulls
+in the stock kernel), so they can set the right fan.
 
 ## 2. Install the dependencies
 
@@ -165,11 +167,14 @@ What `system-install.sh` does as root:
 - Installs the Windows restart helper as `/usr/local/lib/legion7a/legion7a-bootnext`
   (root-owned). It takes no arguments and only sets the firmware's one-time
   next start (UEFI BootNext) to Windows Boot Manager.
+- Installs the fan helper as `/usr/local/lib/legion7a/legion7a-fan`
+  (root-owned). It only sets or reads fan 1 or 2, to 0 or 1700-5700 RPM,
+  through `acpi_call`, and only on the 83V9.
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.
 - Writes `/etc/sudoers.d/legion7a` (checked with `visudo` first). It lets the
-  admin group run `ryzenadj`, `cpupower`, `scxctl` and the two helpers
+  admin group run `ryzenadj`, `cpupower`, `scxctl` and the three helpers
   without a password, and nothing else.
 - Writes `/etc/polkit-1/rules.d/50-legion7a.rules`, so the admin group can
   switch the CPU scheduler without a password.
@@ -183,7 +188,7 @@ Your user must be in that admin group. Log out and back in after adding it.
 ```sh
 kbdlight status   # laptop model, BIOS, keyboard access, power mode
 kbdlight tune     # per-mode tuning
-kbdlight fan      # Extreme mode fan curve and the fans now
+kbdlight fan      # the current mode's fan curve and both fans now
 ```
 
 Then open **Legion 7a** from the application menu.

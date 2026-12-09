@@ -171,7 +171,7 @@ class PowerPage(QWidget):
         "power-saver": "Lowest power draw, quiet fans, longest battery life.",
         "balanced": "The firmware picks the limits for everyday work.",
         "performance": "Higher limits for long loads, set by the firmware.",
-        core.EXTREME: "Firmware max-power, plus your own limits and fan curve.",
+        core.EXTREME: "Firmware max-power, plus your own power and temperature limits.",
     }
 
     def __init__(self):
@@ -985,7 +985,7 @@ class FanCurveGraph(QWidget):
 
     def __init__(self, on_drag):
         super().__init__()
-        self.setMinimumHeight(300)
+        self.setMinimumHeight(232)
         self.setCursor(Qt.PointingHandCursor)
         self.points = []
         self.live = None  # (temp, rpm)
@@ -1096,8 +1096,8 @@ class FanCurveEditor(QWidget):
         lo_r, hi_r, step = core.fan_range()
         lo_t, hi_t = core.FAN_TEMP_RANGE
 
-        note = QLabel(f"This only edits the fan in <b>{core.TUNING_LABELS[mode]}</b> mode. The other "
-                      "modes keep the firmware's own fan behaviour.")
+        note = QLabel(f"This curve runs both fans in <b>{core.TUNING_LABELS[mode]}</b> mode. Each "
+                      "mode has its own; a mode with its curve off keeps the firmware's fan behaviour.")
         note.setWordWrap(True)
         self.enabled = ui.ToggleSwitch(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
         self.enabled.toggled.connect(self._changed)
@@ -1220,17 +1220,18 @@ class FanCurveEditor(QWidget):
 
 
 class FanPage(QWidget):
-    """Fan curve for Extreme mode, run by the service while Extreme is active."""
+    """A fan curve for each power mode, run on both fans by the service while that mode is active."""
 
     def __init__(self):
         super().__init__()
         self._dirty = False
         self.editors = {m: FanCurveEditor(m, core.load_fan(m), self._edited) for m in core.FAN_MODES}
+        self.tabs = None
         if len(self.editors) > 1:
-            body = QTabWidget()
+            body = self.tabs = QTabWidget()
             for m, ed in self.editors.items():
                 body.addTab(ed, core.TUNING_LABELS[m])
-        else:  # just Extreme today: its editor alone (a hidden tab bar still takes height)
+        else:  # one mode: its editor alone (a hidden tab bar still takes height)
             body = next(iter(self.editors.values()))
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
@@ -1251,6 +1252,16 @@ class FanPage(QWidget):
             for ed in self.editors.values():
                 ed.setEnabled(False)
         self.refresh()
+        self.show_current()
+
+    def show_current(self):
+        """Open the tab of the mode that's active now."""
+        try:
+            mode = core.effective_mode()
+        except core.KbdLightError:
+            return
+        if self.tabs is not None and mode in self.editors:
+            self.tabs.setCurrentWidget(self.editors[mode])
 
     def _edited(self):
         self._dirty = True
@@ -1264,18 +1275,27 @@ class FanPage(QWidget):
                                 "shows no fan here).")
             return
         temp, speed, target = core.cpu_temp(), core.fan_speed(), core.fan_target()
+        right = core.fan2_speed()
         for ed in self.editors.values():
-            ed.graph.live = (temp, speed)
+            ed.graph.live = (temp, max(speed or 0, right or 0) or speed)
             ed.graph.update()
         try:
             mode = core.TUNING_LABELS.get(core.effective_mode(), "?")
         except core.KbdLightError:
             mode = "?"
         who = f"curve, target {target} RPM" if target else "firmware"
-        perm = "" if core.fan_writable() else (" <b>The fan can't be set yet:</b> the "
-                                               "72-legion7a-settings.rules udev rule isn't installed.")
+        fans = (f"left <b>{speed} RPM</b>, right <b>{right} RPM</b>" if right is not None
+                else f"left <b>{speed} RPM</b>")
+        note = ""
+        if not core.fan_writable():
+            note = (" <b>The fans can't be set yet:</b> the 72-legion7a-settings.rules udev rule "
+                    "isn't installed.")
+        elif right is None:
+            note = (" <b>The right fan can't be reached,</b> so the curves stay off (one fan alone "
+                    "makes the firmware run the other flat out). It needs the legion7a-fan helper "
+                    "and the acpi_call-dkms package.")
         self.status.setText(f"Current mode: <b>{mode}</b>. CPU <b>{temp:.0f} °C</b>, fans "
-                            f"<b>{speed} RPM</b> ({who}).{perm} {extra}")
+                            f"{fans} ({who}).{note} {extra}")
 
     def _save(self):
         for m, ed in self.editors.items():
@@ -1946,7 +1966,7 @@ class Window(QWidget):
     PAGES = (
         ("power", "Power mode", "Pick how the laptop balances speed, heat and battery."),
         ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
-        ("fan", "Fan Control", "One curve from CPU temperature to fan speed, used in Extreme mode."),
+        ("fan", "Fan Control", "A curve from CPU temperature to fan speed for each power mode, on both fans."),
         ("display", "Display", "Screen and brightness settings for AC and battery, switched automatically when you plug in or unplug."),
         ("keyboard", "Keyboard", "Backlight colour and brightness for AC and battery, and the two keys beside the up arrow."),
         ("system", "System", "Firmware settings Linux can change, kept after a restart, and the way into the BIOS setup."),

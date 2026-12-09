@@ -2,7 +2,7 @@ _steps() {
   cat <<'MSG'
 ==> Legion 7a is for the Lenovo Legion 7 15ASH11 (83V9, AMD Ryzen AI Max) only.
 ==> Settings changes need no password: /etc/sudoers.d/legion7a lets wheel run
-    ryzenadj, cpupower, scxctl and the key remap and Windows restart helpers.
+    ryzenadj, cpupower, scxctl and the key remap, Windows restart and fan helpers.
 ==> Finish the setup:
   1. Point power-profiles at the legion-* tuned profiles:
        sudo cp /etc/tuned/ppd.conf /etc/tuned/ppd.conf.orig
