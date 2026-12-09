@@ -1222,9 +1222,16 @@ class FanCurveEditor(QWidget):
 class FanPage(QWidget):
     """A fan curve for each power mode, run on both fans by the service while that mode is active."""
 
+    LIVE_MS = 1000  # live readings while the page is on screen
+    NOTE_S = 4      # how long "Saved." and the like stay in the status line
+
     def __init__(self):
         super().__init__()
         self._dirty = False
+        self._note = ("", 0.0)     # (message, monotonic time it was shown)
+        self._right = core.FanHelper()  # open while the page is on screen: one sudo per visit
+        self._live = QTimer(self, interval=self.LIVE_MS)
+        self._live.timeout.connect(self._tick)
         self.editors = {m: FanCurveEditor(m, core.load_fan(m), self._edited) for m in core.FAN_MODES}
         self.tabs = None
         if len(self.editors) > 1:
@@ -1235,13 +1242,10 @@ class FanPage(QWidget):
             body = next(iter(self.editors.values()))
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
-        refresh = QPushButton("Refresh")
-        refresh.clicked.connect(lambda: self.refresh())
         save = QPushButton("Save")
         save.setProperty("primary", True)
         save.clicked.connect(self._save)
         buttons = QHBoxLayout()
-        buttons.addWidget(refresh)
         buttons.addStretch()
         buttons.addWidget(save)
         layout = QVBoxLayout(self)
@@ -1263,19 +1267,50 @@ class FanPage(QWidget):
         if self.tabs is not None and mode in self.editors:
             self.tabs.setCurrentWidget(self.editors[mode])
 
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if core.fan_supported():
+            self._live.start()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._live.stop()
+        self._right.close()
+
+    def _tick(self):
+        if self.window().isMinimized():
+            return
+        self.refresh()
+
+    def _right_speed(self):
+        """The right fan's RPM: through the page's own helper while it's on screen."""
+        if not self._live.isActive():
+            return core.fan2_speed()
+        try:
+            self._right.open()
+            return self._right.get()
+        except core.KbdLightError:
+            self._right.close()
+            return None
+
     def _edited(self):
         self._dirty = True
         self.refresh("Unsaved changes.")
 
     def refresh(self, extra=None):
-        if extra is None:
+        import time
+        if extra is not None:
+            self._note = (extra, time.monotonic())
+        elif time.monotonic() - self._note[1] < self.NOTE_S:
+            extra = self._note[0]
+        else:
             extra = "Unsaved changes." if self._dirty else ""
         if not core.fan_supported():
             self.status.setText("<b>No fan control found</b> (the kernel's lenovo_wmi_other driver "
                                 "shows no fan here).")
             return
         temp, speed, target = core.cpu_temp(), core.fan_speed(), core.fan_target()
-        right = core.fan2_speed()
+        right = self._right_speed()
         for ed in self.editors.values():
             ed.graph.live = (temp, max(speed or 0, right or 0) or speed)
             ed.graph.update()
@@ -1303,7 +1338,6 @@ class FanPage(QWidget):
             ed.set_fan(core.load_fan(m))
         self._dirty = False
         core.notify_service_fan()
-        QTimer.singleShot(1500, lambda: self.refresh("Saved."))
         self.refresh("Saved.")
 
 

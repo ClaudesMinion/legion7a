@@ -7,6 +7,9 @@ PartOf=graphical-session.target
 ExecStart=/usr/bin/kbdlightd
 Restart=on-failure
 RestartSec=5
+# Stop the service first and leave the right fan's helper running until it has
+# handed both fans back to the firmware; whatever is left after that is killed.
+KillMode=mixed
 
 [Install]
 WantedBy=graphical-session.target
