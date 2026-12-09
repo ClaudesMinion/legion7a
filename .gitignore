@@ -9,3 +9,6 @@ packaging/arch/src/
 packaging/arch/pkg/
 packaging/arch/legion7a/
 packaging/arch/*.pkg.tar.*
+# Legion HUD: MangoHud work tree and build output (our changes live in hud/patches)
+hud/src/
+hud/build*/
