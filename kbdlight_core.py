@@ -1165,8 +1165,13 @@ FAN_POLL_MS = 1000                    # how often the service reads the temperat
 FAN_SMOOTH_RANGE = (1, 10)            # seconds of readings the curve averages (1 = latest only)
 FAN_STUCK_MARGIN = 800                # RPM above the target that counts as not obeyed
 FAN_STUCK_S = 30                      # ... for this many seconds: the service asks again
+# The default curve follows the firmware's own fan table (LENOVO_FAN_TABLE_DATA,
+# the starting point of Lenovo's Custom curve): 10 steps of 1900-6500 RPM, by
+# CPU temperature (35-60 °C, steps 1-6) or the GPU sensor (52-74 °C, steps 1-10).
+# CPU and GPU share one die and Tctl, so the higher step of the two, in 4 points,
+# capped at the 5700 RPM the fans accept.
 DEFAULT_FAN = {"enabled": False, "smooth": 5,
-               "points": [[55, 1700], [62, 2500], [75, 4500], [88, 5700]]}
+               "points": [[44, 2300], [62, 3200], [70, 4900], [74, 5700]]}
 
 
 def _hwmon(name):
@@ -1266,7 +1271,7 @@ class FanHelper:
                 err = f"sudo needs the legion7a sudoers rule for {FAN_HELPER}"
             raise KbdLightError(f"right fan: {err or 'helper did not start'}")
 
-    def _ask(self, line) -> int:
+    def _ask(self, line, retry=True) -> int:
         if DRY_RUN:
             print(f"[dry-run] {FAN_HELPER}: {line}", file=sys.stderr)
             return 0
@@ -1275,12 +1280,16 @@ class FanHelper:
         try:
             self.proc.stdin.write(line + "\n")
             reply = self.proc.stdout.readline().strip()
-        except OSError as e:
-            reply = f"error {e}"
+        except OSError:
+            reply = ""
+        if not reply:  # the helper went away: start it again, once
+            self.close()
+            if retry:
+                self.open()
+                return self._ask(line, retry=False)
+            raise KbdLightError("right fan: helper stopped")
         if not reply.startswith("ok "):
-            if not reply:
-                self.close()
-            raise KbdLightError(f"right fan: {reply.removeprefix('error ') or 'helper stopped'}")
+            raise KbdLightError(f"right fan: {reply.removeprefix('error ')}")
         return int(reply[3:])
 
     def set(self, rpm: int) -> int:
@@ -1296,7 +1305,10 @@ class FanHelper:
             self.proc.stdin.close()
             self.proc.wait(timeout=5)
         except Exception:  # noqa: BLE001 - it's going either way
-            self.proc.kill()
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
         self.proc = None
 
 
@@ -1425,7 +1437,7 @@ def notify_service_fan():
     """Tell kbdlightd a fan curve was saved, so it applies it at once."""
     import subprocess
     try:
-        subprocess.run(["systemctl", "--user", "kill", "--signal=SIGUSR1", "kbdlightd.service"],
+        subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "--signal=SIGUSR1", "kbdlightd.service"],
                        capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -1709,7 +1721,7 @@ def notify_service_display():
     """Tell kbdlightd display settings were saved, so it applies them at once."""
     import subprocess
     try:
-        subprocess.run(["systemctl", "--user", "kill", "--signal=SIGUSR2", "kbdlightd.service"],
+        subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "--signal=SIGUSR2", "kbdlightd.service"],
                        capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
