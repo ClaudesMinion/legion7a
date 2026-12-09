@@ -12,3 +12,9 @@ packaging/arch/*.pkg.tar.*
 # Legion HUD: MangoHud work tree and build output (our changes live in hud/patches)
 hud/src/
 hud/build*/
+packaging/arch-hud/src/
+packaging/arch-hud/pkg/
+packaging/arch-hud/mangohud/
+packaging/arch-hud/*.tar.gz
+packaging/arch-hud/*.zip
+packaging/arch-hud/*.pkg.tar.*

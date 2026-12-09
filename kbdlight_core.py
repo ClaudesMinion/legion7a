@@ -2319,6 +2319,9 @@ HUD_GAMES = LEGION_CONFIG_DIR / "hud-games.conf"
 HUD_SEEN = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "legion7a" / "hud-seen"
 HUD_ENV_FILE = _XDG_CONFIG / "environment.d" / "legion7a-hud.conf"
 HUD_LAYER = "VK_LAYER_LEGION7A_hud_x86_64"
+# Both are named: each program loads the one for its own architecture (the loader only
+# logs the other as missing). The 32-bit one serves 32-bit games (DXVK on Proton).
+HUD_LAYERS = (HUD_LAYER, "VK_LAYER_LEGION7A_hud_x86")
 LSFG_CONF = _XDG_CONFIG / "lsfg-vk" / "conf.toml"
 
 # (key, label, kind, default, low, high). Defaults match the layer's own
@@ -2488,7 +2491,7 @@ def set_hud_enabled(on: bool):
         return
     if on:
         _write_atomic(HUD_ENV_FILE, "# Legion HUD (Legion 7a app): load the overlay layer below frame generation\n"
-                                    f"VK_INSTANCE_LAYERS=${{VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}}{HUD_LAYER}\n")
+                                    f"VK_INSTANCE_LAYERS=${{VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}}{':'.join(HUD_LAYERS)}\n")
     else:
         try:
             HUD_ENV_FILE.unlink()
