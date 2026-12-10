@@ -2178,7 +2178,6 @@ class HudPreview(QWidget):
         c_mhz = max([rm.horizontalAdvance("8888MHz")] + [rm.horizontalAdvance(f"{r[3]:.0f}MHz") for r in rows])
 
         big_top = pad_y + (rows_h - big_f) / 2  # power, FPS and the clock, centred
-        big_base = big_top + (big_f - bm.height()) / 2 + bm.ascent()  # their baseline
         soc, fps, ft = f"{st['soc']:.0f}w", f"{st['fps']:.0f} FPS", f"{st['ft']:.1f} ms"
         now = time.localtime()
         hhmm, ampm = time.strftime("%I:%M", now), time.strftime("%p", now).lower()
@@ -2187,9 +2186,13 @@ class HudPreview(QWidget):
         # Columns left to right: x positions and the box width.
         x = pad_x
         cols = {}
+        # The clock: its own size, or the power text's (Auto), centred like power.
+        cf, cm = font(o["legion_clock_font"]) if o.get("legion_clock_font", 0) else (bf, bm)
+        clock_top = pad_y + (rows_h - cf.pixelSize()) / 2
+        clock_base = clock_top + (cf.pixelSize() - cm.height()) / 2 + cm.ascent()
         if on("legion_show_clock"):
             cols["clock"] = x
-            x += bm.horizontalAdvance("88:88") + sm.horizontalAdvance("am") + power_gap
+            x += cm.horizontalAdvance("88:88") + sm.horizontalAdvance("am") + power_gap
         if rows:
             cols["label"] = x
             cols["bar"] = x + c_label + col_gap
@@ -2235,6 +2238,7 @@ class HudPreview(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(QRectF(self.rect()), 12, 12)
         p.setClipPath(clip)
+        p.translate(o.get("offset_x", 0), o.get("offset_y", 0))  # the margins from the screen's corner
         p.setBrush(self._col("legion_bg_color", "legion_bg_alpha"))
         p.drawRoundedRect(QRectF(0, 0, box_w, box_h), o["legion_radius"] * s, o["legion_radius"] * s)
 
@@ -2244,14 +2248,12 @@ class HudPreview(QWidget):
             w = m.horizontalAdvance(t)
             p.drawText(QRectF(right - w if right is not None else x, y, w + 2, h), Qt.AlignLeft | Qt.AlignVCenter, t)
 
-        def draw_base(f, x, t):  # on the big text's baseline
-            p.setFont(f)
+        if "clock" in cols:  # am/pm small, on the time's baseline
             p.setPen(text)
-            p.drawText(QPointF(x, big_base), t)
-
-        if "clock" in cols:
-            draw_base(bf, cols["clock"], hhmm)
-            draw_base(sf, cols["clock"] + bm.horizontalAdvance(hhmm), ampm)
+            p.setFont(cf)
+            p.drawText(QPointF(cols["clock"], clock_base), hhmm)
+            p.setFont(sf)
+            p.drawText(QPointF(cols["clock"] + cm.horizontalAdvance(hhmm), clock_base), ampm)
         for top, (label, load, temp, mhz, _k) in zip(r_tops, rows):
             draw(rf, rm, cols["label"], top, r_h, label)
             by = top + (r_h - r_bar_h) / 2
@@ -2479,14 +2481,14 @@ class PerformancePage(QWidget):
     def _look_widget(self, key, kind, lo, hi):
         from PySide6.QtWidgets import QDoubleSpinBox
         if kind == "px":
-            wdg = QSpinBox()
+            wdg = ui.StepSpinBox()
             wdg.setRange(int(lo), int(hi))
             wdg.setSuffix(" px")
-            if lo == 0 and key == "legion_fps_font":
+            if lo == 0 and key in ("legion_fps_font", "legion_clock_font"):
                 wdg.setSpecialValueText("Auto")  # shown at 0
             wdg.valueChanged.connect(self._look_changed)
         elif kind == "float":
-            wdg = QDoubleSpinBox()
+            wdg = ui.StepDoubleSpinBox()
             wdg.setRange(lo, hi)
             wdg.setSingleStep(0.1)
             wdg.setDecimals(2)

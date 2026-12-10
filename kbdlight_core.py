@@ -2343,7 +2343,8 @@ HUD_OPTIONS = (
     # How it looks.
     ("legion_scale", "Overall size", "float", 1.0, 0.5, 4.0),
     ("legion_row_font", "CPU/GPU text", "px", 14, 5, 40),
-    ("legion_big_font", "Power and clock text", "px", 18, 5, 60),
+    ("legion_big_font", "Power text", "px", 18, 5, 60),
+    ("legion_clock_font", "Clock", "px", 0, 0, 80),  # 0: Auto, the power text size
     ("legion_fps_font", "FPS", "px", 0, 0, 80),  # 0: Auto, as large as fits, centred
     ("legion_small_font", "Frametime text", "px", 10, 4, 40),
     ("legion_bar_width", "Bar width", "px", 40, 10, 200),
@@ -2351,6 +2352,9 @@ HUD_OPTIONS = (
     ("legion_bar_radius", "Bar corners", "px", 2, 0, 20),
     ("legion_pad_x", "Padding, sides", "px", 5, 0, 40),
     ("legion_pad_y", "Padding, top and bottom", "px", 3, 0, 40),
+    # MangoHud's own options: move the whole HUD in from the screen's top-left corner.
+    ("offset_x", "Left margin", "px", 0, 0, 2000),
+    ("offset_y", "Top margin", "px", 0, 0, 2000),
     ("legion_col_gap", "Column gap", "px", 6, 0, 60),
     ("legion_power_gap", "Gap before power", "px", 16, 0, 100),
     ("legion_row_gap", "Row gap", "px", 2, 0, 40),

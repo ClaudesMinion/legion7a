@@ -1,0 +1,102 @@
+From e21ff36aa46ef0cc132bae4f38be879b4ab32d54 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:28:36 -0500
+Subject: [PATCH] Legion HUD: the clock gets its own size (legion_clock_font, 0
+ = the power size)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hud_legion.cpp     | 13 ++++++++-----
+ src/overlay_params.cpp |  5 ++++-
+ src/overlay_params.h   |  2 ++
+ 3 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index 0a33d8e..f33b59b 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -192,7 +192,10 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    }
+ 
+    const bool show_ft = on(p.legion_show_frametime);
+-   const float big_top = pad_y + (rows_h - big_f) / 2;  // power and the clock
++   const float big_top = pad_y + (rows_h - big_f) / 2;  // power
++   // The clock: its own size, or the power text's (legion_clock_font=0), centred.
++   const float clock_f = p.legion_clock_font > 0 ? p.legion_clock_font * s : big_f;
++   const float clock_top = pad_y + (rows_h - clock_f) / 2;
+    float fps_f = p.legion_fps_font * s;
+    if (fps_f <= 0) {  // auto: as large as fits, the frametime using the bottom padding
+       const float room = show_ft ? std::min(rows_h, rows_h + 2 * pad_y - 2 * (gap + d_h * small_f + s)) : rows_h;
+@@ -210,7 +213,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    float x = pad_x, x_clock = 0, x_label = 0, x_bar = 0, x_temp_r = 0, x_mhz_r = 0, x_mem = 0, x_mem_r = 0;
+    if (on(p.legion_show_clock)) {
+       x_clock = x;
+-      x += text_w(font, big_f, "88:88") + text_w(font, small_f, "am") + power_gap;
++      x += text_w(font, clock_f, "88:88") + text_w(font, small_f, "am") + power_gap;
+    }
+    if (n) {
+       x_label = x;
+@@ -256,10 +259,10 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    dl->AddRectFilled(o, ImVec2(o.x + box_w, o.y + box_h), legion_col(p.legion_bg_color, p.legion_bg_alpha), p.legion_radius * s);
+ 
+    if (on(p.legion_show_clock)) {
+-      put(big_f, x_clock, big_top, hhmm);
++      put(clock_f, x_clock, clock_top, hhmm);
+       // am/pm small, on the time's baseline
+-      const float base = big_top + font->Ascent * big_f / font->FontSize;
+-      put(small_f, x_clock + text_w(font, big_f, hhmm), base - font->Ascent * small_f / font->FontSize, ampm);
++      const float base = clock_top + font->Ascent * clock_f / font->FontSize;
++      put(small_f, x_clock + text_w(font, clock_f, hhmm), base - font->Ascent * small_f / font->FontSize, ampm);
+    }
+    for (int i = 0; i < n; i++) {
+       const Row& r = rows[i];
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index 69e3ba5..5d33415 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -602,6 +602,7 @@ parse_ftrace(const char *str) {
+ #define parse_legion_show_frametime(s) parse_float(s)
+ #define parse_legion_show_graph(s) parse_float(s)
+ #define parse_legion_fps_font(s) parse_float(s)
++#define parse_legion_clock_font(s) parse_float(s)
+ #define parse_legion_graph_height(s) parse_float(s)
+ #define parse_legion_graph_alpha(s) parse_float(s)
+ #define parse_legion_graph_color(s) parse_color(s)
+@@ -981,6 +982,7 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_show_frametime = 1;
+    params->legion_show_graph = 0;
+    params->legion_fps_font = 0;
++   params->legion_clock_font = 0;
+    params->legion_graph_height = 24;
+    params->legion_graph_alpha = 0.8;
+    params->legion_graph_color = 0xff5800;
+@@ -1170,7 +1172,8 @@ parse_overlay_config(struct overlay_params *params,
+    {
+       const float rows_h = 2 * std::max(params->legion_bar_height, params->legion_row_font) + params->legion_row_gap;
+       const float fps = params->legion_fps_font > 0 ? params->legion_fps_font : rows_h / 0.7f;
+-      const float largest = std::max({params->legion_big_font, fps, params->legion_row_font}) *
++      const float largest = std::max({params->legion_big_font, fps, params->legion_row_font,
++                                      params->legion_clock_font}) *
+                             (params->legion_scale > 0 ? params->legion_scale : 1.f);
+       params->font_size = std::clamp(std::ceil(largest), 24.f, 128.f);
+       params->font_size_text = params->font_size;
+diff --git a/src/overlay_params.h b/src/overlay_params.h
+index 1845144..de97057 100644
+--- a/src/overlay_params.h
++++ b/src/overlay_params.h
+@@ -238,6 +238,7 @@ struct Tracepoint;
+    OVERLAY_PARAM_CUSTOM(legion_show_frametime)\
+    OVERLAY_PARAM_CUSTOM(legion_show_graph)\
+    OVERLAY_PARAM_CUSTOM(legion_fps_font)\
++   OVERLAY_PARAM_CUSTOM(legion_clock_font)\
+    OVERLAY_PARAM_CUSTOM(legion_graph_height)\
+    OVERLAY_PARAM_CUSTOM(legion_graph_alpha)\
+    OVERLAY_PARAM_CUSTOM(legion_graph_color)\
+@@ -360,6 +361,7 @@ struct overlay_params {
+    float legion_show_frametime;
+    float legion_show_graph;
+    float legion_fps_font;
++   float legion_clock_font;  // 0: the power text size
+    float legion_graph_height;
+    float legion_graph_alpha;
+    unsigned legion_graph_color;
