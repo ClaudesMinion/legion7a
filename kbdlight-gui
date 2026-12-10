@@ -7,6 +7,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kbdlight_core as core  # noqa: E402
 import legion7a_ui as ui  # noqa: E402
 
+# The layout is drawn for a 1180 px wide window. The whole UI (fonts, spacing, icons)
+# is shrunk by this factor so it opens at WINDOW_SIZE with the same layout.
+WINDOW_SIZE = (1000, 940)  # the tallest page (Overlay settings) needs 915
+UI_SCALE = WINDOW_SIZE[0] / 1180
+
 from PySide6.QtCore import (  # noqa: E402
     QEvent, QPointF, QRectF, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
 )
@@ -2651,13 +2656,14 @@ class Window(QWidget):
         scroll.setWidget(body)
         return scroll
 
-    DEFAULT_SIZE = (1180, 1075)  # every page fits without scrolling (1045 before the card headings; recheck at 130%)
+    # WINDOW_SIZE on screen, in the UI's own (scaled) units; every page fits without scrolling.
+    DEFAULT_SIZE = tuple(round(v / UI_SCALE) for v in WINDOW_SIZE)
 
     def fit_to_content(self):
         """Open at the default size, made smaller only if the screen can't hold it
         (then pages scroll as needed)."""
         avail = self.screen().availableGeometry()
-        title_bar = 28  # KDE's title bar; the frame isn't known before the window is shown
+        title_bar = round(28 / UI_SCALE)  # KDE's title bar; the frame isn't known before the window is shown
         w, h = self.DEFAULT_SIZE
         self.resize(min(w, avail.width()), max(self.minimumHeight(), min(h, avail.height() - title_bar)))
 
@@ -2698,6 +2704,8 @@ class Window(QWidget):
 
 
 def main():
+    # Qt multiplies the desktop's scaling by this; any QT_SCALE_FACTOR already set is kept.
+    os.environ["QT_SCALE_FACTOR"] = str(float(os.environ.get("QT_SCALE_FACTOR") or 1) * UI_SCALE)
     app = QApplication(sys.argv)
     app.setApplicationName("legion7a")
     app.setApplicationDisplayName("Legion 7a")
