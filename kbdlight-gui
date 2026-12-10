@@ -11,7 +11,7 @@ from PySide6.QtCore import (  # noqa: E402
     QEvent, QPointF, QRectF, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
 )
 from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
-from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator  # noqa: E402
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractSpinBox, QApplication, QButtonGroup, QColorDialog, QComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
@@ -2019,33 +2019,91 @@ class KeyboardPage(QWidget):
             pass
 
 
-def _gib(b):
-    return "–" if b is None else f"{b / 2**30:.1f} GiB"
+class MetricCard(QGroupBox):
+    """A live-readings card: icon, name and a headline figure with a meter under it,
+    then rows of name/value readings separated by hairlines. Updated by set() and hero()."""
 
-
-def _fmt(v, unit, digits=0):
-    return "–" if v is None else f"{v:.{digits}f} {unit}"
-
-
-class StatCard(QGroupBox):
-    """A titled card of name/value rows, updated by set()."""
-
-    def __init__(self, title, rows):
-        super().__init__(title)
+    def __init__(self, icon, title, subtitle, rows=(), caption=""):
+        super().__init__()
+        self.setProperty("metric", True)
         self.values = {}
-        grid = QGridLayout(self)
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(6)
-        for i, (key, label) in enumerate(rows):
-            grid.addWidget(QLabel(label), i, 0)
-            v = ui.set_role(QLabel("–"), "value")
-            v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            grid.addWidget(v, i, 1)
-            self.values[key] = v
-        grid.setColumnStretch(0, 1)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(12)
+        head = ui.card_header(icon, title, subtitle)
+        self.hero_value = None
+        if caption:
+            right = QVBoxLayout()
+            right.setSpacing(0)
+            self.hero_value = ui.set_role(QLabel("–"), "hero")
+            self.hero_value.setTextFormat(Qt.RichText)
+            self.hero_value.setAlignment(Qt.AlignRight | Qt.AlignBottom)
+            cap = self.hero_caption = ui.set_role(QLabel(caption.upper()), "heroCaption")
+            f = cap.font()
+            f.setLetterSpacing(QFont.AbsoluteSpacing, 1.0)
+            cap.setFont(f)
+            cap.setAlignment(Qt.AlignRight | Qt.AlignTop)
+            right.addWidget(self.hero_value)
+            right.addWidget(cap)
+            head.addLayout(right)
+        lay.addLayout(head)
+        self.meter = None
+        if caption:
+            self.meter = ui.Meter()
+            lay.addWidget(self.meter)
+        if rows:
+            grid = QGridLayout()
+            grid.setContentsMargins(0, 2, 0, 0)
+            grid.setHorizontalSpacing(18)
+            grid.setVerticalSpacing(7)
+            for i, (key, label) in enumerate(rows):
+                if i:
+                    rule = QFrame()
+                    rule.setProperty("role", "rule")
+                    rule.setFixedHeight(1)
+                    grid.addWidget(rule, i * 2 - 1, 0, 1, 2)
+                grid.addWidget(ui.set_role(QLabel(label), "rowLabel"), i * 2, 0)
+                v = ui.set_role(QLabel("–"), "reading")
+                v.setTextFormat(Qt.RichText)
+                v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                grid.addWidget(v, i * 2, 1)
+                self.values[key] = v
+            grid.setColumnStretch(0, 1)
+            lay.addLayout(grid)
 
     def set(self, key, text):
         self.values[key].setText(text)
+
+    def hero(self, text, frac=None, caption=None):
+        self.hero_value.setText(text)
+        if caption:
+            self.hero_caption.setText(caption.upper())
+        if self.meter is not None:
+            self.meter.setValue(frac)
+
+
+def _r(v, unit, digits=0, color=None):
+    """A reading as rich text: '–' when unknown, else the number with a muted unit."""
+    if v is None:
+        return ui.reading("–")
+    return ui.reading(f"{v:.{digits}f}", unit, color or ui.TEXT)
+
+
+def _rgib(b):
+    return ui.reading("–") if b is None else ui.reading(f"{b / 2**30:.1f}", "GiB")
+
+
+def _rpair(a, b, unit=""):
+    """'used / total' with the total and the unit muted."""
+    if a is None or b is None:
+        return ui.reading("–")
+    return ui.reading(a, f"&nbsp;/ {b}{(' ' + unit) if unit else ''}")
+
+
+def _hero(v, unit, digits=0):
+    if v is None:
+        return "–"
+    return (f'{v:.{digits}f}<span style="color:{ui.MUTED}; font-size:11pt; font-weight:600;">'
+            f'&#8202;{unit}</span>')
 
 
 class HudPreview(QWidget):
@@ -2147,7 +2205,8 @@ class PerformancePage(QWidget):
     this page is on screen and the window isn't minimized."""
 
     LIVE_MS = 1000
-    CARD_QSS = "QGroupBox { padding: 36px 14px 10px 14px; border-radius: 14px; }"
+    CARD_QSS = "QGroupBox { padding: 16px 18px 14px 18px; border-radius: 14px; }"  # gets an icon heading
+    METRIC_QSS = "QGroupBox { padding: 16px 18px 16px 18px; border-radius: 14px; }"
 
     def __init__(self):
         super().__init__()
@@ -2159,45 +2218,59 @@ class PerformancePage(QWidget):
         self._save_timer.timeout.connect(self._save_look)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._monitor_tab(), "Monitor")
-        self.tabs.addTab(self._settings_tab(), "Overlay Settings")
+        self.tabs.addTab(self._monitor_tab(), ui.icon("monitor", ui.TEXT_SOFT, 16), "Monitor")
+        self.tabs.addTab(self._settings_tab(), ui.icon("tuning", ui.TEXT_SOFT, 16), "Overlay settings")
         layout = QVBoxLayout(self)
         layout.addWidget(self.tabs)
         self._tick()
 
     def _card(self, card):
-        card.setStyleSheet(self.CARD_QSS)
+        card.setStyleSheet(self.METRIC_QSS if card.property("metric") else self.CARD_QSS)
         card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # share the width, never push past it
         return card
 
     # ---------------------------------------------------------------- monitor
     def _monitor_tab(self):
-        self.cpu = self._card(StatCard("CPU", (("load", "Load"), ("temp", "Temperature"), ("power", "Power"),
-                                               ("clock", "Clock avg / max"))))
-        self.gpu = self._card(StatCard("GPU", (("load", "Load"), ("temp", "Temperature"), ("power", "Power"),
-                                               ("clock", "Clock"), ("vcn", "Video engine"), ("npu", "NPU"))))
-        self.ram = self._card(StatCard("RAM", (("used", "Used"), ("avail", "Available"), ("cache", "Cache"),
-                                               ("swap", "Swap"), ("rw", "Read / write"))))
-        self.vram = self._card(StatCard("Graphics memory", (("vram", "VRAM"), ("gtt", "Shared (GTT)"),
-                                                            ("total", "In use"))))
-        self.game = self._card(StatCard("Games with the HUD", (("games", "Running"),)))
-        self.game.values["games"].setWordWrap(True)
+        threads = os.cpu_count()
+        self.cpu = self._card(MetricCard("cpu", "CPU", f"{threads} threads" if threads else "Processor",
+                                         (("temp", "Temperature"), ("power", "Package power"),
+                                          ("clock", "Clock (avg / max)")), "Load"))
+        self.gpu = self._card(MetricCard("gpu", "GPU", "Integrated Radeon graphics",
+                                         (("temp", "Temperature"), ("power", "Power"), ("clock", "Clock"),
+                                          ("vcn", "Video engine"), ("npu", "NPU")), "Load"))
+        self.ram = self._card(MetricCard("memory", "RAM", "System memory",
+                                         (("avail", "Available"), ("cache", "Cache"), ("swap", "Swap"),
+                                          ("rw", "Read / write")), "In use"))
+        self.vram = self._card(MetricCard("layers", "Graphics memory", "VRAM and shared memory",
+                                          (("vram", "VRAM"), ("gtt", "Shared (GTT)")), "In use"))
 
-        overlay = self._card(QGroupBox("Game overlay"))
-        ol = QVBoxLayout(overlay)
-        ol.setSpacing(4)
-        self.hud_on = ui.ToggleSwitch("Load the HUD into games (from your next login)")
+        self.game = self._card(MetricCard("gamepad", "Games", "Frame rate from the Legion HUD", (), "FPS"))
+        self.games_list = ui.set_role(QLabel(), "empty")
+        self.games_list.setTextFormat(Qt.RichText)
+        self.games_list.setWordWrap(True)
+        self.game.layout().addWidget(self.games_list)
+
+        overlay = self._card(MetricCard("overlay", "Game overlay", "The Legion HUD in Vulkan and Proton games"))
+        ol = overlay.layout()
+        self.hud_on = ui.ToggleSwitch("Load the HUD into games")
         self.hud_on.setChecked(core.hud_enabled())
         self.hud_on.toggled.connect(self._set_enabled)
         self.all_games = ui.ToggleSwitch("Global Enable")
         self.all_games.setChecked(core.load_hud_games()[0])
         self.all_games.toggled.connect(self._set_all_games)
-        self.all_games.setToolTip("Show the HUD in every Vulkan and Proton game. Off: only in games\n"
-                                  "launched with LEGION_HUD=1 %command% or legion-hud %command%.")
-        self.hud_state = ui.set_role(QLabel(), "status")
+        notes = (
+            (self.hud_on, "Takes effect from your next login, Steam included."),
+            (self.all_games, "Off: only games launched with LEGION_HUD=1 %command% or legion-hud %command%."),
+        )
+        for sw, text in notes:
+            note = ui.set_role(QLabel(text), "note")
+            note.setWordWrap(True)
+            note.setContentsMargins(57, 0, 0, 4)  # under the switch's text, as on the System page
+            ol.addWidget(sw)
+            ol.addWidget(note)
+        self.hud_state = ui.set_role(QLabel(), "warning")
+        self.hud_state.setTextFormat(Qt.RichText)
         self.hud_state.setWordWrap(True)
-        ol.addWidget(self.hud_on)
-        ol.addWidget(self.all_games)
         ol.addWidget(self.hud_state)
         self._update_hud_state()
 
@@ -2226,13 +2299,16 @@ class PerformancePage(QWidget):
 
     def _update_hud_state(self):
         if not core.hud_installed():
-            msg = "<b>The Legion HUD layer isn't installed.</b> Install it with makepkg -si in packaging/arch-hud."
+            msg = ("<b>The Legion HUD layer isn't installed.</b><br>"
+                   "Install it with <tt>makepkg -si</tt> in packaging/arch-hud.")
         elif core.hud_enabled() and not core.hud_active_now():
-            msg = "Log out and back in to load it into games (Steam included)."
+            msg = "<b>Log out and back in</b> to load it into games."
         elif not core.hud_enabled() and core.hud_active_now():
-            msg = "It stays loaded until you log out."
+            msg = "<b>Still loaded</b> until you log out."
         else:
             msg = ""  # the switch says it all
+        ui.set_role(self.hud_state, "warning" if not core.hud_installed() else "status")
+        ui.repolish(self.hud_state)
         self.hud_state.setText(msg)
         self.hud_state.setVisible(bool(msg))
 
@@ -2385,40 +2461,63 @@ class PerformancePage(QWidget):
         busy = core.gpu_busy()
         gtemp = m.get("gfx_temp") or core.gpu_temp()
 
-        self.cpu.set("load", _fmt(total, "%"))
-        self.cpu.set("temp", _fmt(temp, "°C"))
-        self.cpu.set("power", _fmt(m.get("cpu_power"), "W", 1))
+        self.cpu.hero(_hero(total, "%"), None if total is None else total / 100)
+        self.cpu.set("temp", _r(temp, "°C", color=ui.temp_color(temp)))
+        self.cpu.set("power", _r(m.get("cpu_power"), "W", 1))
         clocks = m.get("coreclk") or core.cpu_clocks()
-        self.cpu.set("clock", f"{sum(clocks) / len(clocks):.0f} / {max(clocks)} MHz" if clocks else "–")
+        self.cpu.set("clock", _rpair(f"{sum(clocks) / len(clocks):.0f}", max(clocks), "MHz") if clocks else _r(None, ""))
 
-        self.gpu.set("load", _fmt(busy, "%"))
-        self.gpu.set("temp", _fmt(gtemp, "°C"))
-        self.gpu.set("power", _fmt(m.get("gfx_power"), "W", 1))
-        self.gpu.set("clock", _fmt(m.get("gfxclk") or core.gpu_clock() or None, "MHz"))
-        self.gpu.set("vcn", _fmt(m.get("vcn_activity"), "%"))
+        self.gpu.hero(_hero(busy, "%"), None if busy is None else busy / 100)
+        self.gpu.set("temp", _r(gtemp, "°C", color=ui.temp_color(gtemp)))
+        self.gpu.set("power", _r(m.get("gfx_power"), "W", 1))
+        self.gpu.set("clock", _r(m.get("gfxclk") or core.gpu_clock() or None, "MHz"))
+        self.gpu.set("vcn", _r(m.get("vcn_activity"), "%"))
         npu = m.get("npu_activity")
-        self.gpu.set("npu", "–" if npu is None else f"{npu} %, {m.get('npu_power', 0):.1f} W")
+        self.gpu.set("npu", _r(None, "") if npu is None
+                     else ui.reading(f"{npu}", f"% · {m.get('npu_power', 0):.1f} W"))
 
         mem = core.meminfo()
         total_b, avail = mem.get("MemTotal"), mem.get("MemAvailable")
         used = total_b - avail if total_b and avail is not None else None
-        self.ram.set("used", "–" if used is None else f"{_gib(used)} / {_gib(total_b)}")
-        self.ram.set("avail", _gib(avail))
-        self.ram.set("cache", _gib(mem.get("Cached")))
+        self.ram.hero(_hero(None if used is None else used / 2**30, "GiB", 1),
+                      None if used is None else used / total_b,
+                      None if total_b is None else f"In use of {total_b / 2**30:.1f} GiB")
+        self.ram.set("avail", _rgib(avail))
+        self.ram.set("cache", _rgib(mem.get("Cached")))
         st, sf = mem.get("SwapTotal"), mem.get("SwapFree")
-        self.ram.set("swap", "–" if st is None or sf is None else f"{_gib(st - sf)} / {_gib(st)}")
+        self.ram.set("swap", _r(None, "") if st is None or sf is None
+                     else _rpair(f"{(st - sf) / 2**30:.1f}", f"{st / 2**30:.1f}", "GiB"))
         rd, wr = m.get("dram_reads"), m.get("dram_writes")
-        self.ram.set("rw", "–" if rd is None else f"{rd} / {wr} MB/s")
+        self.ram.set("rw", _r(None, "") if rd is None else _rpair(rd, wr, "MB/s"))
 
         gm = core.gpu_memory()
-        self.vram.set("vram", "–" if gm["vram_used"] is None else f"{_gib(gm['vram_used'])} / {_gib(gm['vram_total'])}")
-        self.vram.set("gtt", "–" if gm["gtt_used"] is None else f"{_gib(gm['gtt_used'])} / {_gib(gm['gtt_total'])}")
-        self.vram.set("total", "–" if gm["vram_used"] is None or gm["gtt_used"] is None
-                      else _gib(gm["vram_used"] + gm["gtt_used"]))
+        g = lambda b: f"{b / 2**30:.1f}"  # noqa: E731
+        self.vram.set("vram", _r(None, "") if gm["vram_used"] is None
+                      else _rpair(g(gm["vram_used"]), g(gm["vram_total"]), "GiB"))
+        self.vram.set("gtt", _r(None, "") if gm["gtt_used"] is None
+                      else _rpair(g(gm["gtt_used"]), g(gm["gtt_total"]), "GiB"))
+        if gm["vram_used"] is None or gm["gtt_used"] is None:
+            self.vram.hero("–", None)
+        else:
+            in_use = gm["vram_used"] + gm["gtt_used"]
+            cap = (gm["vram_total"] or 0) + (gm["gtt_total"] or 0)
+            self.vram.hero(_hero(in_use / 2**30, "GiB", 1), in_use / cap if cap else None,
+                           f"In use of {cap / 2**30:.1f} GiB" if cap else None)
 
         running = core.hud_running()
-        self.game.set("games", "<br>".join(f"{g['name']}: <b>{g['fps']:.0f} FPS</b>, {g['frametime']:.1f} ms"
-                                           for g in running) or "None")
+        if running:
+            top = running[0]
+            self.game.hero(_hero(top["fps"], ""), min(1.0, top["fps"] / 144))
+            rows = "".join(
+                f'<tr><td style="color:{ui.TEXT}; padding:3px 0;">{g["name"]}</td>'
+                f'<td align="right" style="padding:3px 0;"><span style="color:{ui.TEXT}; font-weight:600;">'
+                f'{g["fps"]:.0f}</span><span style="color:{ui.MUTED};"> FPS · {g["frametime"]:.1f} ms</span></td></tr>'
+                for g in running)
+            self.games_list.setText(f'<table width="100%" cellspacing="0">{rows}</table>')
+        else:
+            self.game.hero("–", 0)
+            self.games_list.setText(f'No game is running with the HUD.<br><span style="color:{ui.MUTED};'
+                                    f' font-size:9.5pt;">Games show up here with their frame rate and frame time.</span>')
 
         # The overlay preview shows the same live values (FPS from a running game).
         pv = self.preview.stats
@@ -2528,6 +2627,10 @@ class Window(QWidget):
         outer.addWidget(side)
         outer.addLayout(main, 1)
         ui.center_group_boxes(self)  # every card's contents sit centred vertically
+        ui.dress_cards(self)  # then each titled card gets its icon heading on top
+        tab_icons = {core.TUNING_LABELS[m]: m for m in core.TUNING_LABELS}
+        tab_icons.update({"AC power": "plug", "On AC power": "plug", "Battery": "battery", "On battery": "battery"})
+        ui.tab_icons(self, tab_icons)
         self._update_status()
 
     @staticmethod
@@ -2548,7 +2651,7 @@ class Window(QWidget):
         scroll.setWidget(body)
         return scroll
 
-    DEFAULT_SIZE = (1180, 1045)  # every page fits without scrolling (checked on the 83V9 at 130%)
+    DEFAULT_SIZE = (1180, 1075)  # every page fits without scrolling (1045 before the card headings; recheck at 130%)
 
     def fit_to_content(self):
         """Open at the default size, made smaller only if the screen can't hold it

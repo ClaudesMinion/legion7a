@@ -8,7 +8,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 # Palette, matching the app icon.
@@ -28,6 +28,7 @@ VIOLET = "#6d5dfc"
 MAGENTA = "#ff3dbb"
 GREEN = "#3ddc97"
 AMBER = "#ffb020"
+ACCENT = "#8f84ff"  # violet, lifted for icons and small text on dark
 
 BODY_FONTS = ["Inter", "Noto Sans", "Cantarell", "sans-serif"]
 HEADING_FONTS = ["Space Grotesk", "Inter", "Noto Sans", "sans-serif"]
@@ -58,6 +59,22 @@ QLabel[role="eyebrow"] {{ color: {MUTED}; font-size: 8.5pt; }}
 QLabel[role="status"] {{ color: {MUTED}; padding: 4px 2px; }}
 QLabel[role="brand"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13pt; font-weight: 700; }}
 QLabel[role="value"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 11pt; }}
+QGroupBox[metric="true"] {{ padding: 18px 20px 16px 20px; }}
+QGroupBox[dressed="true"] {{ padding: 16px 20px 14px 20px; }}
+QGroupBox QLabel[role="headTitle"]:disabled, QGroupBox QLabel[role="headSub"]:disabled {{ color: #5b647a; }}
+QLabel[role="headTile"]:disabled {{ background: #151925; border-color: #20263a; }}
+QLabel[role="headTile"] {{ background: #1d2240; border: 1px solid #2c3463; border-radius: 10px; }}
+QGroupBox QLabel[role="headTitle"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 12.5pt;
+                                     font-weight: 700; color: {TEXT}; }}
+QGroupBox QLabel[role="headSub"] {{ color: {MUTED}; font-size: 9pt; }}
+QGroupBox QLabel[role="hero"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 20pt;
+                                font-weight: 700; color: white; }}
+QGroupBox QLabel[role="heroCaption"] {{ color: {MUTED}; font-size: 7.5pt; font-weight: 600; }}
+QGroupBox QLabel[role="rowLabel"] {{ color: {MUTED}; }}
+QGroupBox QLabel[role="reading"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 10.5pt; color: {TEXT}; }}
+QGroupBox QLabel[role="note"] {{ color: {MUTED}; font-size: 9.5pt; }}
+QGroupBox QLabel[role="empty"] {{ color: {TEXT_SOFT}; font-size: 10.5pt; }}
+QGroupBox QFrame[role="rule"] {{ background: #20283a; border: none; }}
 QLabel[role="warning"] {{ background: #3a1620; color: #ffd6de; border: 1px solid #6b2232;
                          border-radius: 12px; padding: 10px 14px; }}
 
@@ -256,7 +273,170 @@ ICONS = {
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     "plug": '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
     "battery": '<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/>',
+    "cpu": '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>'
+           '<path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    "gpu": '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="9" cy="12" r="3"/>'
+           '<path d="M15 10h3M15 14h3M6 18v3M10 18v3"/>',
+    "memory": '<rect x="2" y="7" width="20" height="10" rx="1.5"/>'
+              '<path d="M6 10.5v3M10 10.5v3M14 10.5v3M18 10.5v3M5 17v3M9 17v3M15 17v3M19 17v3"/>',
+    "layers": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+    "gamepad": '<path d="M7 7h10a5 5 0 0 1 4.9 6l-.6 3a2.5 2.5 0 0 1-4.3 1.2L15 15H9l-2 2.2A2.5 2.5 0 0 1 2.7 16l-.6-3'
+               'A5 5 0 0 1 7 7z"/><path d="M7 10v4M5 12h4M15.5 11h.01M18 13h.01"/>',
+    "overlay": '<rect x="2" y="4" width="20" height="14" rx="2"/><rect x="5" y="7" width="7" height="4" rx="1"/>'
+               '<path d="M8 22h8M12 18v4"/>',
+    "sync": '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/>'
+            '<path d="M20 21v-5h-5"/>',
+    "bolt": '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
+    "undervolt": '<path d="M3 7l6 6 4-4 8 8"/><path d="M21 11v6h-6"/>',
+    "chart": '<path d="M3 3v18h18"/><path d="M6 16l4-5 4 2 5-7"/>',
+    "points": '<circle cx="6" cy="17" r="2"/><circle cx="12" cy="9" r="2"/><circle cx="18" cy="6" r="2"/>'
+              '<path d="M7.2 15.4l3.6-4.8M13.9 8.1l2.2-1.2"/>',
+    "thermo": '<path d="M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z"/><path d="M12 9v7"/>',
+    "toggle": '<rect x="2" y="7" width="20" height="10" rx="5"/><circle cx="16" cy="12" r="3"/>',
+    "restart": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+    "laptop": '<rect x="4" y="4" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+    "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4'
+           'M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    "bulb": '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V17h6v-.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>',
+    "palette": '<path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4 4h-2a2 2 0 0 0-1.5 3.3A1.7 1.7 0 0 1 12 22z"/>'
+               '<circle cx="7.5" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8.5" r="1"/>',
 }
+
+# Readings: temperatures turn amber, then red, as they climb.
+HOT = "#ff5c7a"
+
+
+def temp_color(c):
+    """Text colour for a temperature in degrees C (None: the normal colour)."""
+    if c is None or c < 75:
+        return TEXT
+    return AMBER if c < 90 else HOT
+
+
+def reading(number, unit="", color=TEXT):
+    """Rich text for a live value: the number bright, its unit smaller and muted."""
+    u = f'<span style="color:{MUTED}; font-size:8.5pt;">&#8202;{unit}</span>' if unit else ""
+    return f'<span style="color:{color};">{number}</span>{u}'
+
+
+class Meter(QWidget):
+    """A slim bar for a share of something (load, memory in use), in the app's gradient."""
+
+    H = 6
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._v = 0.0
+        self.setFixedHeight(self.H)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def setValue(self, frac):
+        frac = 0.0 if frac is None else max(0.0, min(1.0, float(frac)))
+        if frac != self._v:
+            self._v = frac
+            self.update()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        r = QRectF(self.rect())
+        p.setBrush(QColor(TRACK))
+        p.drawRoundedRect(r, self.H / 2, self.H / 2)
+        if self._v > 0:
+            fill = QRectF(r.x(), r.y(), max(self.H, r.width() * self._v), r.height())
+            p.setBrush(QBrush(gradient(0, 0, r.width(), 0)))
+            p.drawRoundedRect(fill, self.H / 2, self.H / 2)
+
+
+# Each titled card's heading: card title (or the start of it) -> (icon, new title, muted line).
+# A title not listed keeps Qt's plain title.
+CARD_HEADS = (
+    ("Active mode", "power", "Active mode", "What the laptop is running now"),
+    ("Kept in sync", "sync", "Kept in sync", "Other switches that follow this one"),
+    ("Battery charging", "battery", "Battery charging", "How the battery charges while plugged in"),
+    ("Power limits:", "bolt", "Power limits", "The firmware always overrides these in this mode"),
+    ("Power limits", "bolt", "Power limits", "Sustained and boost power, shared by CPU and GPU"),
+    ("GPU (Radeon graphics)", "gpu", "GPU", "Radeon graphics clocks"),
+    ("Undervolt", "undervolt", "Undervolt", "Curve Optimizer offset for all cores"),
+    ("CPU clock", "cpu", "CPU clock", "Boost and the clock range"),
+    ("Fan curve", "chart", "Fan curve", "CPU temperature to fan speed"),
+    ("Points", "points", "Points", "Temperature and fan speed for each point"),
+    ("Temperature smoothing", "thermo", "Temperature smoothing", "Averages the temperature before the fans react"),
+    ("Keyboard, USB and camera", "toggle", "Keyboard, USB and camera", "Firmware switches, kept after a restart"),
+    ("BIOS setup and Windows", "restart", "BIOS setup and Windows", "Restart into the firmware setup or Windows"),
+    ("BIOS setup", "restart", "BIOS setup", "Restart into the firmware setup"),
+    ("CPU scheduler", "cpu", "CPU scheduler", "sched_ext scheduler for AC and battery"),
+    ("Battery health", "battery", "Battery health", "Wear and charge cycles"),
+    ("This laptop", "laptop", "This laptop", "Model and firmware versions"),
+    ("Screen", "display", "Screen", "Refresh rate, sync and HDR"),
+    ("KDE energy saving", "sun", "KDE energy saving", "Brightness and power profile in KDE"),
+    ("Preview", "keyboard", "Preview", "How the backlight looks now"),
+    ("Lighting", "bulb", "Lighting", "Colour and effects"),
+    ("Brightness", "sun", "Brightness", "Keyboard and power button light"),
+    ("Appearance", "palette", "Appearance", "Size, spacing and colours of the HUD"),
+)
+
+
+def dress_card(box, icon_name, title, subtitle=""):
+    """Swap a card's plain Qt title for the icon heading. The card's own layout
+    moves, untouched, into a body under the heading (so its alignment and
+    stretches still work), and the heading stays on top."""
+    box.setTitle("")
+    box.setProperty("dressed", True)
+    old = box.layout()
+    body = QWidget()
+    if old is not None:
+        l, _t, r, b = old.getContentsMargins()
+        body.setLayout(old)  # takes the layout and its widgets over from the card
+        old.setContentsMargins(l, 0, r, b)
+    outer = QVBoxLayout(box)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(10)
+    outer.addLayout(card_header(icon_name, title, subtitle))
+    outer.addWidget(body, 1)
+    repolish(box)
+
+
+def dress_cards(root):
+    """Give every titled card under root its icon heading (see CARD_HEADS)."""
+    for box in root.findChildren(QGroupBox):
+        if box.property("dressed"):
+            continue
+        t = box.title()
+        for start, icon_name, title, sub in CARD_HEADS:
+            if t and t.startswith(start):
+                dress_card(box, icon_name, title, sub)
+                break
+
+
+def tab_icons(root, labels):
+    """Put an icon beside every tab whose text is in labels (text -> icon name)."""
+    for tabs in root.findChildren(QTabWidget):
+        for i in range(tabs.count()):
+            name = labels.get(tabs.tabText(i))
+            if name and tabs.tabIcon(i).isNull():
+                tabs.setTabIcon(i, icon(name, TEXT_SOFT, 16))
+
+
+def card_header(icon_name, title, subtitle=""):
+    """A card's heading: an icon tile, the name, and a muted line under it.
+    Returns the row's layout; add anything for the right-hand side to it."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(12)
+    tile = set_role(QLabel(), "headTile")
+    tile.setFixedSize(36, 36)
+    tile.setAlignment(Qt.AlignCenter)
+    tile.setPixmap(icon_pixmap(icon_name, ACCENT, 20, 1.8))
+    row.addWidget(tile, 0, Qt.AlignVCenter)
+    text = QVBoxLayout()
+    text.setSpacing(1)
+    text.addWidget(set_role(QLabel(title), "headTitle"))
+    if subtitle:
+        text.addWidget(set_role(QLabel(subtitle), "headSub"))
+    row.addLayout(text, 1)
+    return row
 
 
 def icon_pixmap(name, color=TEXT_SOFT, size=18, stroke=2.0):
