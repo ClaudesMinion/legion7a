@@ -8,7 +8,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QProxyStyle, QSlider, QStyle, QStyleFactory, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QDoubleSpinBox, QProxyStyle, QSlider, QSpinBox, QStyle, QStyleFactory, QStyleOptionSpinBox, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 # Palette, matching the app icon.
@@ -169,6 +169,14 @@ QSpinBox, QLineEdit {{
 QSpinBox:focus, QLineEdit:focus {{ border-color: {VIOLET}; }}
 QSpinBox:disabled, QLineEdit:disabled {{ color: #5b647a; border-color: #20263a; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0px; border: none; }}
+/* Steppers (StepSpinBox): clickable up/down halves on the right, chevrons drawn in code. */
+QAbstractSpinBox[stepper="true"] {{ padding-right: 30px; }}
+QAbstractSpinBox[stepper="true"]::up-button, QAbstractSpinBox[stepper="true"]::down-button {{
+    subcontrol-origin: border; width: 26px; border: none; background: transparent; }}
+QAbstractSpinBox[stepper="true"]::up-button {{ subcontrol-position: top right; margin-top: 3px; }}
+QAbstractSpinBox[stepper="true"]::down-button {{ subcontrol-position: bottom right; margin-bottom: 3px; }}
+QAbstractSpinBox[stepper="true"]::up-arrow, QAbstractSpinBox[stepper="true"]::down-arrow {{
+    image: none; width: 0px; height: 0px; }}
 
 QComboBox {{
     background: {FIELD};
@@ -281,6 +289,7 @@ ICONS = {
     "system": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3'
               'M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
     "chevron": '<path d="M6 9l6 6 6-6"/>',
+    "chevron-up": '<path d="M6 15l6-6 6 6"/>',
     "monitor": '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     "plug": '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/>',
@@ -545,6 +554,44 @@ class ComboBox(QComboBox):
         size = 14
         p.drawPixmap(self.width() - size - 12, (self.height() - size) // 2,
                      icon_pixmap("chevron", TEXT_SOFT, size, 2.2))
+
+
+def _paint_steppers(box):
+    """Small up and down chevrons in a stepper's button halves, like ComboBox's chevron."""
+    opt = QStyleOptionSpinBox()
+    box.initStyleOption(opt)
+    p = QPainter(box)
+    size = 11
+    for sc, name, enabled in ((QStyle.SC_SpinBoxUp, "chevron-up", box.value() < box.maximum()),
+                              (QStyle.SC_SpinBoxDown, "chevron", box.value() > box.minimum())):
+        r = box.style().subControlRect(QStyle.CC_SpinBox, opt, sc, box)
+        p.setOpacity(1.0 if enabled and box.isEnabled() else 0.35)
+        p.drawPixmap(r.center().x() - size // 2 + 1, r.center().y() - size // 2 + (1 if sc == QStyle.SC_SpinBoxUp else 0),
+                     icon_pixmap(name, TEXT_SOFT, size, 2.4))
+
+
+class StepSpinBox(QSpinBox):
+    """A spin box with clickable up/down chevrons on the right (the app hides Qt's own)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setProperty("stepper", True)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        _paint_steppers(self)
+
+
+class StepDoubleSpinBox(QDoubleSpinBox):
+    """StepSpinBox for decimals."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setProperty("stepper", True)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        _paint_steppers(self)
 
 
 class LevelBars(QWidget):
