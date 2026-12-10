@@ -1,0 +1,136 @@
+From 5bfbe646b9ab024dbff04035b943790d01607724 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:47:51 -0500
+Subject: [PATCH 13/13] Legion HUD: refuse to load into non-games; Global
+ Enable means games only
+
+vkNegotiateLoaderLayerInterfaceVersion now fails in a program that gets no
+HUD, so the loader skips the layer there (as it does lsfg-vk) and none of it
+runs: no hooks, no threads. KWin crashed with a double free in a HUD thread
+on 2026-12-10 because the layer had set itself up inside the compositor.
+
+all_games=1 (Global Enable) now covers Windows programs under Wine/Proton and
+programs Steam starts as games (SteamGameId/SteamAppId), not every Vulkan
+program in the session. KWin, plasmashell, Xwayland and Steam helpers
+(fossilize_replay, steamsysinfo, d3ddriverquery64.exe, xalia.exe) are
+blacklisted by name as well.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/blacklist.cpp | 49 ++++++++++++++++++++++++++++++++++++++---------
+ src/vulkan.cpp    |  6 ++++++
+ 2 files changed, 46 insertions(+), 9 deletions(-)
+
+diff --git a/src/blacklist.cpp b/src/blacklist.cpp
+index e922bc4..08ad829 100644
+--- a/src/blacklist.cpp
++++ b/src/blacklist.cpp
+@@ -38,6 +38,15 @@ static  std::vector<std::string> blacklist {
+     "ffxivlauncher64.exe",
+     "GalaxyClient.exe",
+     "gamescope",
++    "kwin_wayland",
++    "kwin_wayland_wrapper",
++    "kwin_x11",
++    "plasmashell",
++    "Xwayland",
++    "fossilize_replay",
++    "steamsysinfo",
++    "d3ddriverquery64.exe",
++    "xalia.exe",
+     "GardenGate_Launcher.exe",
+     "gldriverquery",
+     "halloy",
+@@ -80,18 +89,25 @@ static std::vector<std::string> blacklist_engine {
+ // ~/.config/legion7a/hud-games.conf, written by the Legion 7a app. One program
+ // name per line (as lsfg-vk's active_in: "Dead Space.exe" for Proton games,
+ // the binary name for native ones), '#' starts a comment, and "all_games=1"
+-// shows the HUD in every game. A program not on the list gets no HUD: the
+-// layer stays in the chain but only passes calls through.
++// (Global Enable) shows the HUD in every game. A program that gets no HUD has
++// the layer refused at vkNegotiateLoaderLayerInterfaceVersion, so the loader
++// leaves it out of the chain and none of it runs there (no hooks, no threads).
+ 
+ static std::string lower(std::string s) {
+     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+     return s;
+ }
+ 
+-static bool in_legion_game_list(const std::string& proc_name) {
++struct legion_game_list {
++    bool all_games = false;
++    bool listed = false;
++};
++
++static legion_game_list read_legion_game_list(const std::string& proc_name) {
++    legion_game_list out;
+     const std::string config_dir = get_config_dir();
+     if (config_dir.empty())
+-        return false;
++        return out;
+     std::ifstream f(config_dir + "/legion7a/hud-games.conf");
+     const std::string want = lower(proc_name);
+     std::string line;
+@@ -100,14 +116,28 @@ static bool in_legion_game_list(const std::string& proc_name) {
+         if (line.empty() || line[0] == '#')
+             continue;
+         if (line.rfind("all_games=", 0) == 0) {
+-            if (trim_copy(line.substr(10)) == "1")
+-                return true;
++            out.all_games = trim_copy(line.substr(10)) == "1";
+             continue;
+         }
+         if (lower(line) == want)
+-            return true;
++            out.listed = true;
+     }
+-    return false;
++    return out;
++}
++
++// Global Enable covers games, not every Vulkan program in the session: a
++// Windows program under Wine/Proton, or a program Steam started as a game
++// (Steam sets SteamGameId/SteamAppId to the game's id). The desktop itself
++// (compositor, shell, browsers, tools) never matches.
++static bool env_set_nonzero(const char* name) {
++    const char* v = getenv(name);
++    return v && *v && strcmp(v, "0") != 0;
++}
++
++static bool looks_like_game(const std::string& proc_name) {
++    if (ends_with(proc_name, ".exe", true))
++        return true;
++    return env_set_nonzero("SteamGameId") || env_set_nonzero("SteamAppId");
+ }
+ 
+ // Remember every program the layer was loaded into, so the app can offer them
+@@ -156,7 +186,8 @@ static bool check_blacklisted() {
+             return true;
+         if (force && !strcmp(force, "1"))
+             return false;
+-        if (!in_legion_game_list(proc_name)) {
++        const legion_game_list games = read_legion_game_list(proc_name);
++        if (!games.listed && !(games.all_games && looks_like_game(proc_name))) {
+             static bool told = false;
+             if (!told) {
+                 told = true;
+diff --git a/src/vulkan.cpp b/src/vulkan.cpp
+index 27e896c..3575f87 100644
+--- a/src/vulkan.cpp
++++ b/src/vulkan.cpp
+@@ -2176,6 +2176,12 @@ vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *pVersionStruct
+     if (pVersionStruct->loaderLayerInterfaceVersion < 2)
+         return VK_ERROR_INITIALIZATION_FAILED;
+ 
++    // Legion HUD: refuse to load into a program that gets no HUD (not a game,
++    // or not chosen). The loader then skips this layer, so nothing of it runs
++    // in the compositor, the shell or other desktop programs.
++    if (is_blacklisted())
++        return VK_ERROR_INITIALIZATION_FAILED;
++
+     pVersionStruct->loaderLayerInterfaceVersion = 2;
+     pVersionStruct->pfnGetInstanceProcAddr = overlay_GetInstanceProcAddr;
+     pVersionStruct->pfnGetDeviceProcAddr = overlay_GetDeviceProcAddr;
+-- 
+2.56.1
+

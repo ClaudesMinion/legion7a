@@ -2258,6 +2258,8 @@ class PerformancePage(QWidget):
         overlay = self._card(MetricCard("overlay", "Game overlay", "The Legion HUD in Vulkan and Proton games"))
         ol = overlay.layout()
         self.hud_on = ui.ToggleSwitch("Load the HUD into games")
+        if core.hud_enabled() and not core.hud_kwin_guarded():
+            core.set_hud_enabled(True)  # older setups: add the drop-in that keeps it out of KWin
         self.hud_on.setChecked(core.hud_enabled())
         self.hud_on.toggled.connect(self._set_enabled)
         self.all_games = ui.ToggleSwitch("Global Enable")
@@ -2265,7 +2267,8 @@ class PerformancePage(QWidget):
         self.all_games.toggled.connect(self._set_all_games)
         notes = (
             (self.hud_on, "Takes effect from your next login, Steam included."),
-            (self.all_games, "Off: only games launched with LEGION_HUD=1 %command% or legion-hud %command%."),
+            (self.all_games, "On: every Steam and Proton game. Off: only games launched with "
+                             "LEGION_HUD=1 %command% or legion-hud %command%."),
         )
         for sw, text in notes:
             note = ui.set_role(QLabel(text), "note")
