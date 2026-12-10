@@ -207,9 +207,13 @@ makepkg -si
 This installs `legion7a-hud` and `lib32-legion7a-hud` (for 32-bit games on
 Proton). Then turn on **Load the HUD into games** on the Performance page and log
 out and back in. The HUD is loaded below frame-generation layers such as
-lsfg-vk, so its FPS counts generated frames.
+lsfg-vk, so its FPS counts generated frames. The layer refuses to load into
+anything that isn't a chosen game, and the app keeps it out of KWin entirely
+(`~/.config/systemd/user/plasma-kwin_wayland.service.d/legion7a-hud.conf`), so a
+fault in it can't take the desktop down.
 
-**Global Enable** shows it in every Vulkan and Proton game. With it off, choose
+**Global Enable** shows it in every Steam and Proton game (a Windows program
+under Wine or Proton, or anything Steam starts as a game). With it off, choose
 games in their Steam launch options:
 
 - `LEGION_HUD=1 %command%` shows it in that game, `LEGION_HUD=0 %command%` hides it.

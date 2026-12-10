@@ -2320,6 +2320,9 @@ HUD_CONF = LEGION_CONFIG_DIR / "hud.conf"
 HUD_GAMES = LEGION_CONFIG_DIR / "hud-games.conf"
 HUD_SEEN = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "legion7a" / "hud-seen"
 HUD_ENV_FILE = _XDG_CONFIG / "environment.d" / "legion7a-hud.conf"
+# The compositor never gets the variable: a fault in a layer there takes the
+# whole desktop down (KWin crashed in the HUD on 2026-12-10).
+HUD_KWIN_DROPIN = _XDG_CONFIG / "systemd" / "user" / "plasma-kwin_wayland.service.d" / "legion7a-hud.conf"
 HUD_LAYER = "VK_LAYER_LEGION7A_hud_x86_64"
 # Both are named: each program loads the one for its own architecture (the loader only
 # logs the other as missing). The 32-bit one serves 32-bit games (DXVK on Proton).
@@ -2485,20 +2488,31 @@ def hud_active_now() -> bool:
 
 
 def set_hud_enabled(on: bool):
-    """Load the HUD layer into every Vulkan program from the next login on.
+    """Make the HUD layer loadable in games from the next login on.
     VK_INSTANCE_LAYERS puts it below frame-generation layers such as lsfg-vk,
-    so it counts generated frames; the game list decides where it draws."""
+    so it counts generated frames. The variable reaches the whole session
+    except KWin (a systemd drop-in unsets it there), and the layer refuses to
+    load into any program that isn't a chosen game, so none of it runs in
+    desktop programs; the game list and Global Enable decide where it draws."""
     if DRY_RUN:
-        print(f"[dry-run] HUD {'on' if on else 'off'}: {HUD_ENV_FILE}", file=sys.stderr)
+        print(f"[dry-run] HUD {'on' if on else 'off'}: {HUD_ENV_FILE}, {HUD_KWIN_DROPIN}", file=sys.stderr)
         return
     if on:
+        _write_atomic(HUD_KWIN_DROPIN, "# Legion HUD (Legion 7a app): keep the overlay layer out of the compositor\n"
+                                       "[Service]\nUnsetEnvironment=VK_INSTANCE_LAYERS\n")
         _write_atomic(HUD_ENV_FILE, "# Legion HUD (Legion 7a app): load the overlay layer below frame generation\n"
                                     f"VK_INSTANCE_LAYERS=${{VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}}{':'.join(HUD_LAYERS)}\n")
     else:
-        try:
-            HUD_ENV_FILE.unlink()
-        except FileNotFoundError:
-            pass
+        for f in (HUD_ENV_FILE, HUD_KWIN_DROPIN):
+            try:
+                f.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def hud_kwin_guarded() -> bool:
+    """Is the KWin drop-in in place (it was added after the first HUD release)?"""
+    return HUD_KWIN_DROPIN.exists()
 
 
 def hud_running():
