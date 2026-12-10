@@ -76,7 +76,9 @@ and Balanced only)
   and well below the temperature limit).
 - Extreme also has a CPU temperature failsafe (60-100 °C, default 100 °C,
   sent with ryzenadj `--tctl-temp`); the other modes keep the firmware's 100 °C.
-- Curve Optimizer undervolt (0 to -20), each mode with its own switch. Moving it
+- Curve Optimizer undervolt (0 to -35), each mode with its own switch. -20 was
+  verified stable in extended testing; the range now reaches -35 to find the
+  limit of each laptop, so step down gradually. Moving it
   applies it 2 s later, as a test only; the slider stays grey until you press
   the Undervolt box's Save, which keeps it for boot and mode changes. So if a
   test freezes the laptop, it restarts on the last saved value instead of

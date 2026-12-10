@@ -635,7 +635,9 @@ LIMIT_FLOOR = {"ac": 23, "battery": 15}
 
 def limit_range(key, source="ac", mode=None):
     return LIMIT_FLOOR[source], LIMIT_RANGES[key][1]
-UNDERVOLT_MIN = -20
+# -20 was verified stable in extended testing; the range now reaches -35 to find this
+# laptop's limit. Moving the slider only tests a value (2 s later); Save keeps it for boot.
+UNDERVOLT_MIN = -35
 RYZENADJ_FLAGS = {"sustained": "--stapm-limit", "slow": "--slow-limit", "fast": "--fast-limit"}
 
 

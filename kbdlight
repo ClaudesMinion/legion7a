@@ -64,7 +64,7 @@ def main():
         ts.add_argument(f"--{k}", type=int)
     ts.add_argument("--temp-limit", type=int, metavar="C", help="Extreme only: CPU temperature limit, 60-100 C")
     uvg = ts.add_mutually_exclusive_group()
-    uvg.add_argument("--undervolt", type=int, help="Curve Optimizer count (-20..0); also switches undervolt on")
+    uvg.add_argument("--undervolt", type=int, help="Curve Optimizer count (-35..0); also switches undervolt on")
     uvg.add_argument("--no-undervolt", action="store_true")
     mc = ts.add_mutually_exclusive_group()
     mc.add_argument("--min-clock", type=int)

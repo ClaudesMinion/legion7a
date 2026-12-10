@@ -8,7 +8,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QProxyStyle, QSlider, QStyle, QStyleFactory, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 # Palette, matching the app icon.
@@ -185,7 +185,7 @@ QComboBox QAbstractItemView {{ background: #1b2130; color: {TEXT}; border: 1px s
                               selection-background-color: #1d2240; outline: 0; padding: 4px; }}
 QGroupBox QComboBox {{ background: {FIELD}; }}
 
-QSlider {{ min-height: 26px; }}
+QSlider {{ min-height: 26px; outline: 0; }}  /* no focus ring */
 QSlider::groove:horizontal {{ height: 6px; background: {TRACK}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {GRAD_QSS}; border-radius: 3px; }}
 QSlider::sub-page:horizontal:disabled {{ background: #39415a; }}
@@ -229,8 +229,20 @@ def apply_theme(app: QApplication):
     font.setFamilies(BODY_FONTS)
     font.setPointSizeF(10.5)
     app.setFont(font)
-    app.setStyle("Fusion")  # so the stylesheet looks the same under any Plasma style
+    app.setStyle(_NoSliderFocusStyle())  # Fusion, so the stylesheet looks the same under any Plasma style
     app.setStyleSheet(STYLESHEET)
+
+
+class _NoSliderFocusStyle(QProxyStyle):
+    """Fusion without the focus rectangle around sliders (the keyboard still works)."""
+
+    def __init__(self):
+        super().__init__(QStyleFactory.create("Fusion"))
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        if element == QStyle.PE_FrameFocusRect and isinstance(widget, QSlider):
+            return
+        super().drawPrimitive(element, option, painter, widget)
 
 
 def gradient(x0, y0, x1, y1):
@@ -477,7 +489,7 @@ class ToggleSwitch(QCheckBox):
     """A QCheckBox drawn as an on/off switch, with its text to the right."""
 
     W, H = 44, 24
-    M = 4  # room for the focus ring (drawn 2 px outside the track, with a 2 px pen)
+    M = 4  # margin around the track (it once held a focus ring; kept so layouts stay put)
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
@@ -513,10 +525,6 @@ class ToggleSwitch(QCheckBox):
         x = track.right() - d - 3 if self.isChecked() else track.left() + 3
         p.setBrush(QColor("white"))
         p.drawEllipse(QRectF(x, y + 3, d, d))
-        if self.hasFocus():
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(CYAN), 2))
-            p.drawRoundedRect(track.adjusted(-2, -2, 2, 2), self.H / 2 + 2, self.H / 2 + 2)
         p.setOpacity(1.0)
         if self.text():
             p.setPen(QColor(TEXT if enabled else "#5b647a"))
