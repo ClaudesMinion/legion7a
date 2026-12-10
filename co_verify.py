@@ -43,8 +43,8 @@ def _read(cpu, name):
 
 
 def run(steps=-10, mhz=3000, cpu=2, settle=3.0):
-    if not -20 <= steps < 0:
-        raise ValueError("steps must be between -20 and -1")
+    if not core.UNDERVOLT_MIN <= steps < 0:
+        raise ValueError(f"steps must be between {core.UNDERVOLT_MIN} and -1")
     orig_min, orig_max = _read(cpu, "scaling_min_freq"), _read(cpu, "scaling_max_freq")
     load = None
     print(f"Test: core {cpu} fixed at {mhz} MHz under load, CO 0 vs CO {steps}")
