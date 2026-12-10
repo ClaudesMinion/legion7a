@@ -386,6 +386,7 @@ CARD_HEADS = (
     ("Preview", "keyboard", "Preview", "How the backlight looks now"),
     ("Lighting", "bulb", "Lighting", "Colour and effects"),
     ("Brightness", "sun", "Brightness", "Keyboard and power button light"),
+    ("Show", "overlay", "Show", "What the HUD shows, left to right"),
     ("Appearance", "palette", "Appearance", "Size, spacing and colours of the HUD"),
 )
 

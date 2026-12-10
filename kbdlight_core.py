@@ -2332,9 +2332,19 @@ LSFG_CONF = _XDG_CONFIG / "lsfg-vk" / "conf.toml"
 # (key, label, kind, default, low, high). Defaults match the layer's own
 # (hud/src overlay_params.cpp); colours are "rrggbb", opacities 0-1.
 HUD_OPTIONS = (
+    # What it shows, left to right ("bool": 1 on, 0 off).
+    ("legion_show_clock", "Clock", "bool", 0, None, None),
+    ("legion_show_cpu", "CPU", "bool", 1, None, None),
+    ("legion_show_gpu", "GPU", "bool", 1, None, None),
+    ("legion_show_clocks", "CPU/GPU clocks", "bool", 0, None, None),
+    ("legion_show_memory", "Memory", "bool", 0, None, None),
+    ("legion_show_frametime", "Frametime", "bool", 1, None, None),
+    ("legion_show_graph", "Frametime graph", "bool", 0, None, None),  # along the bottom
+    # How it looks.
     ("legion_scale", "Overall size", "float", 1.0, 0.5, 4.0),
     ("legion_row_font", "CPU/GPU text", "px", 14, 5, 40),
-    ("legion_big_font", "Power and FPS text", "px", 18, 5, 60),
+    ("legion_big_font", "Power and clock text", "px", 18, 5, 60),
+    ("legion_fps_font", "FPS", "px", 0, 0, 80),  # 0: Auto, as large as fits, centred
     ("legion_small_font", "Frametime text", "px", 10, 4, 40),
     ("legion_bar_width", "Bar width", "px", 40, 10, 200),
     ("legion_bar_height", "Bar height", "px", 16, 4, 60),
@@ -2351,6 +2361,9 @@ HUD_OPTIONS = (
     ("legion_text_alpha", "Text opacity", "alpha", 0.5, 0, 1),
     ("legion_bar_color", "Bar colour", "color", "ff5800", None, None),
     ("legion_bar_alpha", "Bar opacity", "alpha", 0.4, 0, 1),
+    ("legion_graph_height", "Graph height", "px", 24, 6, 200),
+    ("legion_graph_color", "Graph colour", "color", "ff5800", None, None),
+    ("legion_graph_alpha", "Graph opacity", "alpha", 0.8, 0, 1),
 )
 HUD_DEFAULTS = {k: d for k, _l, _t, d, _lo, _hi in HUD_OPTIONS}
 
@@ -2362,6 +2375,8 @@ def _hud_value(kind, text, default):
             int(t, 16)
             return t.rjust(6, "0")[-6:]
         v = float(text)
+        if kind == "bool":
+            return 1 if v else 0
         return int(round(v)) if kind == "px" else v
     except ValueError:
         return default
@@ -2405,7 +2420,8 @@ def save_hud(values: dict):
     lines = ["# Legion HUD look, written by the Legion 7a app"]
     for k, _l, kind, d, _lo, _hi in HUD_OPTIONS:
         v = values.get(k, d)
-        lines.append(f"{k}={v}" if kind == "color" else f"{k}={int(v)}" if kind == "px" else f"{k}={float(v):g}")
+        lines.append(f"{k}={v}" if kind == "color" else f"{k}={int(bool(v))}" if kind == "bool"
+                     else f"{k}={int(v)}" if kind == "px" else f"{k}={float(v):g}")
     _write_atomic(HUD_CONF, "\n".join(lines + kept) + "\n")
 
 
