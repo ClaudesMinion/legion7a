@@ -2,6 +2,7 @@
 """Small Qt window to edit the AC / battery keyboard light profiles."""
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kbdlight_core as core  # noqa: E402
@@ -2118,7 +2119,8 @@ class HudPreview(QWidget):
     def __init__(self):
         super().__init__()
         self.opts = core.load_hud()
-        self.stats = {"cpu": 42, "gpu": 87, "cpu_t": 71, "gpu_t": 64, "soc": 49, "fps": 60, "ft": 16.7}
+        self.stats = {"cpu": 42, "gpu": 87, "cpu_t": 71, "gpu_t": 64, "soc": 49, "fps": 60, "ft": 16.7,
+                      "cpu_mhz": 4850, "gpu_mhz": 2600, "ram": 9.4, "vram": 3.1}
         self.setMinimumHeight(140)
 
     def _col(self, key_color, key_alpha):
@@ -2145,6 +2147,7 @@ class HudPreview(QWidget):
             f.setPixelSize(max(1, round(px * s)))
             return f, QFontMetricsF(f)
 
+        on = lambda k: bool(int(o.get(k, core.HUD_DEFAULTS[k])))  # noqa: E731
         rf, rm = font(o["legion_row_font"])
         bf, bm = font(o["legion_big_font"])
         sf, sm = font(o["legion_small_font"])
@@ -2153,32 +2156,87 @@ class HudPreview(QWidget):
         bar_w, bar_h = o["legion_bar_width"] * s, o["legion_bar_height"] * s
         row_f, big_f, small_f = rf.pixelSize(), bf.pixelSize(), sf.pixelSize()
         row_h = max(bar_h, row_f)
-        rows_h = row_h * 2 + row_gap
+        rows_h = row_h * 2 + row_gap  # the box keeps this height whatever is shown
         st = self.stats
-        cpu_t, gpu_t = f"{st['cpu_t']:.0f}°C", f"{st['gpu_t']:.0f}°C"
+        text = self._col("legion_text_color", "legion_text_alpha")
+        bar = self._col("legion_bar_color", "legion_bar_alpha")
+
+        # CPU and GPU rows. One alone is drawn at the power/FPS size, centred in the
+        # height of the two.
+        rows = [r for r in (("CPU", st["cpu"], st["cpu_t"], st["cpu_mhz"], "legion_show_cpu"),
+                            ("GPU", st["gpu"], st["gpu_t"], st["gpu_mhz"], "legion_show_gpu")) if on(r[4])]
+        k = big_f / row_f if len(rows) == 1 and row_f else 1.0
+        if k != 1.0:
+            rf, rm = font(o["legion_row_font"] * k)
+        r_bar_w, r_bar_h = bar_w * k, bar_h * k
+        r_h = max(r_bar_h, rf.pixelSize())
+        r_tops = ([pad_y + (rows_h - r_h) / 2] if len(rows) == 1
+                  else [pad_y, pad_y + row_h + row_gap])
+        clocks = on("legion_show_clocks")
+        c_label = max(rm.horizontalAdvance(r[0]) for r in rows) if rows else 0
+        c_temp = max([rm.horizontalAdvance("88°C")] + [rm.horizontalAdvance(f"{r[2]:.0f}°C") for r in rows])
+        c_mhz = max([rm.horizontalAdvance("8888MHz")] + [rm.horizontalAdvance(f"{r[3]:.0f}MHz") for r in rows])
+
+        big_top = pad_y + (rows_h - big_f) / 2  # power, FPS and the clock, centred
+        big_base = big_top + (big_f - bm.height()) / 2 + bm.ascent()  # their baseline
         soc, fps, ft = f"{st['soc']:.0f}w", f"{st['fps']:.0f} FPS", f"{st['ft']:.1f} ms"
-        c1 = max(rm.horizontalAdvance("CPU"), rm.horizontalAdvance("GPU"))
-        c3 = max(rm.horizontalAdvance("88°C"), rm.horizontalAdvance(cpu_t), rm.horizontalAdvance(gpu_t))
-        c4 = max(bm.horizontalAdvance("88w"), bm.horizontalAdvance(soc))
-        c5 = max(bm.horizontalAdvance("88 FPS"), bm.horizontalAdvance(fps), sm.horizontalAdvance(ft))
-        fps_top = pad_y + (rows_h - big_f) / 2
-        ft_top = fps_top + big_f + s
-        box_w = pad_x * 2 + c1 + bar_w + c3 + c4 + c5 + col_gap * 3 + power_gap
-        box_h = max(pad_y * 2 + rows_h, ft_top + small_f + s)
-        ox, oy = 0.0, 0.0  # flush in the corner, as in a game
+        now = time.localtime()
+        hhmm, ampm = time.strftime("%I:%M", now), time.strftime("%p", now).lower()
+        mem = (("RAM", st["ram"]), ("VRAM", st["vram"]))
+
+        # Columns left to right: x positions and the box width.
+        x = pad_x
+        cols = {}
+        if on("legion_show_clock"):
+            cols["clock"] = x
+            x += bm.horizontalAdvance("88:88") + sm.horizontalAdvance("am") + power_gap
+        if rows:
+            cols["label"] = x
+            cols["bar"] = x + c_label + col_gap
+            cols["temp_r"] = cols["bar"] + r_bar_w + col_gap + c_temp
+            x = cols["temp_r"]
+            if clocks:
+                cols["mhz_r"] = x + col_gap + c_mhz
+                x = cols["mhz_r"]
+            x += power_gap
+        cols["power"] = x
+        x += max(bm.horizontalAdvance("88w"), bm.horizontalAdvance(soc)) + col_gap
+        if on("legion_show_memory"):
+            c_ml = max(rm.horizontalAdvance(n) for n, _v in mem)
+            c_mv = max([rm.horizontalAdvance("88.8G")] + [rm.horizontalAdvance(f"{v:.1f}G") for _n, v in mem])
+            cols["mem"] = x
+            cols["mem_r"] = x + c_ml + col_gap + c_mv
+            x = cols["mem_r"] + col_gap
+        # The FPS number is centred on its digits. Auto makes it as large as fits with
+        # the frametime under it (or the whole height when the frametime is off).
+        show_ft = on("legion_show_frametime")
+        gap = 2 * s
+        ft_cap = sm.capHeight()
+        mid = pad_y + rows_h / 2
+        if o.get("legion_fps_font", 0):
+            ff, fm = font(o["legion_fps_font"])
+        else:
+            # The frametime may use the bottom padding, so FPS keeps more of the height.
+            room = (min(rows_h, rows_h + 2 * pad_y - 2 * (gap + ft_cap + s)) if show_ft else rows_h)
+            ref, refm = font(100 / s)  # cap height per pixel of font size
+            ff, fm = font(max(1.0, room / (refm.capHeight() / 100) / s))
+        fps_base = mid + fm.capHeight() / 2
+        ft_base = fps_base + gap + ft_cap
+        c_fps = max(fm.horizontalAdvance("88 FPS"), fm.horizontalAdvance(fps),
+                    sm.horizontalAdvance(ft) if show_ft else 0)
+        cols["fps_r"] = x + c_fps
+        box_w = cols["fps_r"] + pad_x
+        content_bottom = max(pad_y + rows_h, ft_base + s - pad_y if show_ft else 0)
+        graph_h = o["legion_graph_height"] * s if on("legion_show_graph") else 0
+        graph_top = content_bottom + gap
+        box_h = (graph_top + graph_h if graph_h else content_bottom) + pad_y
+
         p.save()
         clip = QPainterPath()
         clip.addRoundedRect(QRectF(self.rect()), 12, 12)
         p.setClipPath(clip)
         p.setBrush(self._col("legion_bg_color", "legion_bg_alpha"))
-        p.drawRoundedRect(QRectF(ox, oy, box_w, box_h), o["legion_radius"] * s, o["legion_radius"] * s)
-        text = self._col("legion_text_color", "legion_text_alpha")
-        bar = self._col("legion_bar_color", "legion_bar_alpha")
-        x1 = ox + pad_x
-        x2 = x1 + c1 + col_gap
-        x3 = x2 + bar_w + col_gap
-        x4 = x3 + c3 + power_gap
-        x5 = x4 + c4 + col_gap
+        p.drawRoundedRect(QRectF(0, 0, box_w, box_h), o["legion_radius"] * s, o["legion_radius"] * s)
 
         def draw(f, m, x, y, h, t, right=None):
             p.setFont(f)
@@ -2186,22 +2244,70 @@ class HudPreview(QWidget):
             w = m.horizontalAdvance(t)
             p.drawText(QRectF(right - w if right is not None else x, y, w + 2, h), Qt.AlignLeft | Qt.AlignVCenter, t)
 
-        for top, label, load, temp in ((oy + pad_y, "CPU", st["cpu"], cpu_t),
-                                       (oy + pad_y + row_h + row_gap, "GPU", st["gpu"], gpu_t)):
-            draw(rf, rm, x1, top, row_h, label)
-            by = top + (row_h - bar_h) / 2
+        def draw_base(f, x, t):  # on the big text's baseline
+            p.setFont(f)
+            p.setPen(text)
+            p.drawText(QPointF(x, big_base), t)
+
+        if "clock" in cols:
+            draw_base(bf, cols["clock"], hhmm)
+            draw_base(sf, cols["clock"] + bm.horizontalAdvance(hhmm), ampm)
+        for top, (label, load, temp, mhz, _k) in zip(r_tops, rows):
+            draw(rf, rm, cols["label"], top, r_h, label)
+            by = top + (r_h - r_bar_h) / 2
             if load > 0:
                 p.setPen(Qt.NoPen)
                 p.setBrush(bar)
-                r = o["legion_bar_radius"] * s
-                p.drawRoundedRect(QRectF(x2, by, bar_w * min(load, 100) / 100, bar_h), r, r)
+                r = o["legion_bar_radius"] * s * k
+                p.drawRoundedRect(QRectF(cols["bar"], by, r_bar_w * min(load, 100) / 100, r_bar_h), r, r)
             pct = f"{load:.0f}%"
-            draw(rf, rm, x2 + (bar_w - rm.horizontalAdvance(pct)) / 2, top, row_h, pct)
-            draw(rf, rm, 0, top, row_h, temp, right=x3 + c3)
-        draw(bf, bm, x4, oy + fps_top, big_f, soc)
-        draw(bf, bm, 0, oy + fps_top, big_f, fps, right=x5 + c5)
-        draw(sf, sm, 0, oy + ft_top, small_f, ft, right=x5 + c5)
+            draw(rf, rm, cols["bar"] + (r_bar_w - rm.horizontalAdvance(pct)) / 2, top, r_h, pct)
+            draw(rf, rm, 0, top, r_h, f"{temp:.0f}°C", right=cols["temp_r"])
+            if clocks:
+                draw(rf, rm, 0, top, r_h, f"{mhz:.0f}MHz", right=cols["mhz_r"])
+        draw(bf, bm, cols["power"], big_top, big_f, soc)
+        if "mem" in cols:
+            nf, nm = font(o["legion_row_font"])
+            for top, (name, v) in zip((pad_y, pad_y + row_h + row_gap), mem):
+                draw(nf, nm, cols["mem"], top, row_h, name)
+                draw(nf, nm, 0, top, row_h, f"{v:.1f}G", right=cols["mem_r"])
+        p.setPen(text)
+        p.setFont(ff)
+        p.drawText(QPointF(cols["fps_r"] - fm.horizontalAdvance(fps), fps_base), fps)
+        if show_ft:
+            p.setFont(sf)
+            p.drawText(QPointF(cols["fps_r"] - sm.horizontalAdvance(ft), ft_base), ft)
+        if graph_h:
+            self._graph(p, QRectF(pad_x, graph_top, box_w - 2 * pad_x, graph_h), s)
         p.restore()
+
+    # A frametime trace for the preview: steady 60 FPS with some stutter.
+    SAMPLE_FRAMETIMES = [16.7 + (3.5 if i % 37 == 0 else 0) + (9 if i % 91 == 45 else 0)
+                         + 0.6 * ((i * 7) % 5 - 2) for i in range(200)]
+
+    def _graph(self, p, r, s):
+        """The frametime graph: a line over the last frames, newest on the right,
+        scaled from 0 to the highest frametime in view (at least twice the average)."""
+        ft = self.SAMPLE_FRAMETIMES
+        top = max(max(ft), 2 * sum(ft) / len(ft))
+        line = self._col("legion_graph_color", "legion_graph_alpha")
+        fill = QColor(line)
+        fill.setAlphaF(line.alphaF() * 0.25)
+        path = QPainterPath(QPointF(r.left(), r.bottom()))
+        for i, v in enumerate(ft):
+            path.lineTo(r.left() + r.width() * i / (len(ft) - 1), r.bottom() - r.height() * min(v, top) / top)
+        area = QPainterPath(path)
+        area.lineTo(r.right(), r.bottom())
+        area.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(fill)
+        p.drawPath(area)
+        trace = QPainterPath(QPointF(r.left(), r.bottom() - r.height() * min(ft[0], top) / top))
+        for i, v in enumerate(ft[1:], 1):
+            trace.lineTo(r.left() + r.width() * i / (len(ft) - 1), r.bottom() - r.height() * min(v, top) / top)
+        p.setPen(QPen(line, max(1.0, 1.5 * s)))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(trace)
 
 
 class PerformancePage(QWidget):
@@ -2331,19 +2437,33 @@ class PerformancePage(QWidget):
         self.preview.setMaximumHeight(120)
         lay.addWidget(self.preview)
 
+        self.look_widgets = {}
+        shown = self._card(QGroupBox("Show"))
+        sl = QGridLayout(shown)
+        sl.setHorizontalSpacing(18)
+        sl.setVerticalSpacing(6)
+        bools = [o for o in core.HUD_OPTIONS if o[2] == "bool"]
+        for i, (key, label, kind, *_r) in enumerate(bools):  # in the HUD's left-to-right order
+            sw = ui.ToggleSwitch(label)
+            sw.toggled.connect(self._look_changed)
+            self.look_widgets[key] = (kind, sw)
+            sl.addWidget(sw, i // 4, i % 4)
+        for c in range(4):
+            sl.setColumnStretch(c, 1)
+        lay.addWidget(shown)
+
         look = self._card(QGroupBox("Appearance"))
         grid = QGridLayout(look)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(6)
-        self.look_widgets = {}
-        half = (len(core.HUD_OPTIONS) + 1) // 2  # two columns of label and control
-        for i, (key, label, kind, _d, lo, hi) in enumerate(core.HUD_OPTIONS):
-            r, c = (i, 0) if i < half else (i - half, 2)
+        styles = [o for o in core.HUD_OPTIONS if o[2] != "bool"]
+        per_col = -(-len(styles) // 3)  # three columns of label and control
+        for i, (key, label, kind, _d, lo, hi) in enumerate(styles):
+            r, c = i % per_col, (i // per_col) * 2
             grid.addWidget(QLabel(label), r, c)
             grid.addWidget(self._look_widget(key, kind, lo, hi), r, c + 1)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
-        grid.setColumnMinimumWidth(2, 0)
+        for c in (1, 3, 5):
+            grid.setColumnStretch(c, 1)
         lay.addWidget(look)
 
         rl = QHBoxLayout()
@@ -2362,6 +2482,8 @@ class PerformancePage(QWidget):
             wdg = QSpinBox()
             wdg.setRange(int(lo), int(hi))
             wdg.setSuffix(" px")
+            if lo == 0 and key == "legion_fps_font":
+                wdg.setSpecialValueText("Auto")  # shown at 0
             wdg.valueChanged.connect(self._look_changed)
         elif kind == "float":
             wdg = QDoubleSpinBox()
@@ -2412,6 +2534,10 @@ class PerformancePage(QWidget):
                 wdg.value_label.setText(f"{round(float(opts[key]) * 100)} %")
             elif kind == "color":
                 self._set_color_button(key, opts[key])
+            elif kind == "bool":
+                wdg.blockSignals(True)
+                wdg.setChecked(bool(opts[key]))
+                wdg.blockSignals(False)
             else:
                 wdg.blockSignals(True)
                 wdg.setValue(opts[key])
@@ -2424,6 +2550,8 @@ class PerformancePage(QWidget):
                 out[key] = wdg.slider.value() / 100
             elif kind == "color":
                 out[key] = wdg.property("hex")
+            elif kind == "bool":
+                out[key] = int(wdg.isChecked())
             else:
                 out[key] = wdg.value()
         return out
@@ -2529,7 +2657,9 @@ class PerformancePage(QWidget):
 
         # The overlay preview shows the same live values (FPS from a running game).
         pv = self.preview.stats
-        pv.update(cpu=total or 0, gpu=busy or 0, cpu_t=temp or 0, gpu_t=gtemp or 0, soc=core.soc_power() or 0)
+        pv.update(cpu=total or 0, gpu=busy or 0, cpu_t=temp or 0, gpu_t=gtemp or 0, soc=core.soc_power() or 0,
+                  cpu_mhz=max(clocks) if clocks else 0, gpu_mhz=m.get("gfxclk") or core.gpu_clock() or 0,
+                  ram=(used or 0) / 2**30, vram=(gm["vram_used"] or 0) / 2**30)
         if running:
             pv.update(fps=running[0]["fps"], ft=running[0]["frametime"])
         self.preview.update()

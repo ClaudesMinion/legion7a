@@ -1,0 +1,406 @@
+From 9cde8843c9daa6f09237304378c2fa9431fd7860 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:01:00 -0500
+Subject: [PATCH] Legion HUD: clock, CPU/GPU switches, clocks, memory, auto FPS
+ and frametime graph
+
+New legion_show_* options: the clock (HH:MM with small am/pm, leftmost), the
+CPU and GPU rows (one alone is drawn at the power/clock size, centred), their
+clocks in a column after the temperatures, RAM and VRAM used before FPS, the
+frametime, and a frametime graph along the bottom (legion_graph_height,
+legion_graph_color, legion_graph_alpha). The FPS number is centred on its
+digits; legion_fps_font=0 sizes it to fit. The font is built at the largest
+size drawn so big text stays sharp.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hud_legion.cpp     | 216 ++++++++++++++++++++++++++++++++---------
+ src/overlay_params.cpp |  39 ++++++++
+ src/overlay_params.h   |  23 +++++
+ 3 files changed, 234 insertions(+), 44 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index 63b5697..0a33d8e 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -1,17 +1,23 @@
+-// Legion HUD layout: the one design this overlay draws.
++// Legion HUD layout: the one design this overlay draws. Left to right:
+ //
+-//   CPU [###42%   ]  71°C     49w    60 FPS
+-//   GPU [######87%]  64°C             16.7 ms
++//   01:50pm  CPU [###42%   ]  71°C 4850MHz  49w  RAM  9.4G   60 FPS
++//            GPU [######87%]  64°C 2600MHz       VRAM 3.1G      16.7 ms
++//   ~~~~~~~~~~~~~~~~~~~~ frametime graph ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ //
+-// Two rows (CPU, GPU) with a load bar, the percentage drawn over it and the
+-// temperature; then SoC power and FPS in a larger size spanning both rows,
+-// FPS centred and the frametime small beneath it. Every size, colour and
++// The clock, the CPU and GPU rows, their clocks, memory, the frametime and the
++// graph are each switched by a legion_show_* option. One row alone is drawn at
++// the power/clock size, centred in the two rows' height. The FPS number is
++// centred on its digits; on auto (legion_fps_font=0) it is as large as fits,
++// with the frametime under it in the bottom padding. Every size, colour and
+ // opacity comes from the legion_* options in hud.conf (defaults in
+-// overlay_params.cpp), multiplied by legion_scale.
++// overlay_params.cpp), multiplied by legion_scale. The Legion 7a app's preview
++// (HudPreview in kbdlight-gui) draws the same layout.
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdio>
+ #include <cstring>
++#include <vector>
++#include <ctime>
+ #include <fstream>
+ #include <string>
+ #include <glob.h>
+@@ -110,9 +116,20 @@ void legion_publish(double fps, double frametime_ms)
+    rename(tmp.c_str(), path.c_str());
+ }
+ 
++// Where a font's digits sit, per pixel of font size: top offset from the line's
++// top, and height (from the glyph '0').
++static void digit_box(ImFont* font, float& top, float& height)
++{
++   const ImFontGlyph* g = font->FindGlyph('0');
++   const float k = 1.f / font->FontSize;
++   top = g ? g->Y0 * k : 0.2f;
++   height = g ? (g->Y1 - g->Y0) * k : 0.7f;
++}
++
+ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& window_size)
+ {
+    ImFont* font = ImGui::GetFont();
++   auto on = [](float v) { return v > 0.5f; };
+    const float s = p.legion_scale > 0 ? p.legion_scale : 1.f;
+    const float row_f = p.legion_row_font * s, big_f = p.legion_big_font * s, small_f = p.legion_small_font * s;
+    const float pad_x = p.legion_pad_x * s, pad_y = p.legion_pad_y * s;
+@@ -120,34 +137,111 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const float power_gap = p.legion_power_gap * s;
+    const float bar_w = p.legion_bar_width * s, bar_h = p.legion_bar_height * s;
+    const float row_h = std::max(bar_h, row_f);
+-   const float rows_h = row_h * 2 + row_gap;
++   const float rows_h = row_h * 2 + row_gap;  // the box keeps this height whatever is shown
++   const float gap = 2 * s;
++   float d_top, d_h;
++   digit_box(font, d_top, d_h);
+ 
+    const logData d = currentLogData;
+-   const int cpu_load = std::clamp(int(d.cpu_load + 0.5f), 0, 100);
+-   const int gpu_load = std::clamp(d.gpu_load, 0, 100);
+    const float soc_w = legion_soc_power.load(std::memory_order_relaxed);
+-
+-   char cpu_pct[8], gpu_pct[8], cpu_t[12], gpu_t[12], soc[16], fps[16], ft[16];
+-   snprintf(cpu_pct, sizeof cpu_pct, "%d%%", cpu_load);
+-   snprintf(gpu_pct, sizeof gpu_pct, "%d%%", gpu_load);
+-   snprintf(cpu_t, sizeof cpu_t, "%d\xc2\xb0" "C", d.cpu_temp);
+-   snprintf(gpu_t, sizeof gpu_t, "%d\xc2\xb0" "C", d.gpu_temp);
++   char soc[16], fps[16], ft[16], hhmm[8], ampm[4];
+    snprintf(soc, sizeof soc, "%.0fw", soc_w);
+    snprintf(fps, sizeof fps, "%d FPS", int(data.fps + 0.5));
+    snprintf(ft, sizeof ft, "%.1f ms", data.avg_frametime_ms);
++   {
++      time_t now = time(nullptr);
++      struct tm lt;
++      localtime_r(&now, &lt);
++      strftime(hhmm, sizeof hhmm, "%I:%M", &lt);
++      snprintf(ampm, sizeof ampm, "%s", lt.tm_hour < 12 ? "am" : "pm");
++   }
++
++   // CPU and GPU rows; one alone is drawn at the power/clock size, centred.
++   struct Row { const char* label; int load; char pct[8], temp[12], mhz[16]; };
++   Row rows[2];
++   int n = 0;
++   if (on(p.legion_show_cpu)) {
++      Row& r = rows[n++];
++      r.label = "CPU";
++      r.load = std::clamp(int(d.cpu_load + 0.5f), 0, 100);
++      snprintf(r.temp, sizeof r.temp, "%d\xc2\xb0" "C", d.cpu_temp);
++      snprintf(r.mhz, sizeof r.mhz, "%dMHz", d.cpu_mhz);
++   }
++   if (on(p.legion_show_gpu)) {
++      Row& r = rows[n++];
++      r.label = "GPU";
++      r.load = std::clamp(d.gpu_load, 0, 100);
++      snprintf(r.temp, sizeof r.temp, "%d\xc2\xb0" "C", d.gpu_temp);
++      snprintf(r.mhz, sizeof r.mhz, "%dMHz", d.gpu_core_clock);
++   }
++   for (int i = 0; i < n; i++)
++      snprintf(rows[i].pct, sizeof rows[i].pct, "%d%%", rows[i].load);
++   const float k = (n == 1 && row_f > 0) ? big_f / row_f : 1.f;
++   const float rf = row_f * k, r_bar_w = bar_w * k, r_bar_h = bar_h * k;
++   const float r_h = std::max(r_bar_h, rf);
++   const float r_tops[2] = {n == 1 ? pad_y + (rows_h - r_h) / 2 : pad_y, pad_y + row_h + row_gap};
++   const bool clocks = on(p.legion_show_clocks);
+ 
+    // Column widths: the wider of a typical value and the current one, so the
+    // box only grows when a value really needs the room and never jitters.
+-   const float c1 = std::max(text_w(font, row_f, "CPU"), text_w(font, row_f, "GPU"));
+-   const float c2 = bar_w;
+-   const float c3 = std::max({text_w(font, row_f, "88\xc2\xb0" "C"), text_w(font, row_f, cpu_t), text_w(font, row_f, gpu_t)});
+-   const float c4 = std::max(text_w(font, big_f, "88w"), text_w(font, big_f, soc));
+-   const float c5 = std::max({text_w(font, big_f, "88 FPS"), text_w(font, big_f, fps), text_w(font, small_f, ft)});
+-
+-   const float fps_top = pad_y + (rows_h - big_f) / 2;
+-   const float ft_top = fps_top + big_f + 1 * s;
+-   const float box_w = pad_x * 2 + c1 + c2 + c3 + c4 + c5 + col_gap * 3 + power_gap;
+-   const float box_h = std::max(pad_y * 2 + rows_h, ft_top + small_f + 1 * s);
++   float c_label = 0, c_temp = text_w(font, rf, "88\xc2\xb0" "C"), c_mhz = text_w(font, rf, "8888MHz");
++   for (int i = 0; i < n; i++) {
++      c_label = std::max(c_label, text_w(font, rf, rows[i].label));
++      c_temp = std::max(c_temp, text_w(font, rf, rows[i].temp));
++      c_mhz = std::max(c_mhz, text_w(font, rf, rows[i].mhz));
++   }
++
++   const bool show_ft = on(p.legion_show_frametime);
++   const float big_top = pad_y + (rows_h - big_f) / 2;  // power and the clock
++   float fps_f = p.legion_fps_font * s;
++   if (fps_f <= 0) {  // auto: as large as fits, the frametime using the bottom padding
++      const float room = show_ft ? std::min(rows_h, rows_h + 2 * pad_y - 2 * (gap + d_h * small_f + s)) : rows_h;
++      fps_f = std::max(1.f, room / d_h);
++   }
++   const float mid = pad_y + rows_h / 2;
++   const float fps_y = mid - d_h * fps_f / 2 - d_top * fps_f;            // line top: digits centred
++   const float ft_y = mid + d_h * fps_f / 2 + gap - d_top * small_f;     // digits just under FPS
++
++   char ram[16], vram[16];
++   snprintf(ram, sizeof ram, "%.1fG", d.ram_used);
++   snprintf(vram, sizeof vram, "%.1fG", d.gpu_vram_used);
++
++   // x positions, left to right, from the box's left edge.
++   float x = pad_x, x_clock = 0, x_label = 0, x_bar = 0, x_temp_r = 0, x_mhz_r = 0, x_mem = 0, x_mem_r = 0;
++   if (on(p.legion_show_clock)) {
++      x_clock = x;
++      x += text_w(font, big_f, "88:88") + text_w(font, small_f, "am") + power_gap;
++   }
++   if (n) {
++      x_label = x;
++      x_bar = x + c_label + col_gap;
++      x_temp_r = x_bar + r_bar_w + col_gap + c_temp;
++      x = x_temp_r;
++      if (clocks) {
++         x_mhz_r = x + col_gap + c_mhz;
++         x = x_mhz_r;
++      }
++      x += power_gap;
++   }
++   const float x_power = x;
++   x += std::max(text_w(font, big_f, "88w"), text_w(font, big_f, soc)) + col_gap;
++   if (on(p.legion_show_memory)) {
++      const float c_ml = std::max(text_w(font, row_f, "RAM"), text_w(font, row_f, "VRAM"));
++      const float c_mv = std::max({text_w(font, row_f, "88.8G"), text_w(font, row_f, ram), text_w(font, row_f, vram)});
++      x_mem = x;
++      x_mem_r = x + c_ml + col_gap + c_mv;
++      x = x_mem_r + col_gap;
++   }
++   const float x_fps_r = x + std::max({text_w(font, fps_f, "88 FPS"), text_w(font, fps_f, fps),
++                                       show_ft ? text_w(font, small_f, ft) : 0.f});
++   const float box_w = x_fps_r + pad_x;
++   float content_bottom = pad_y + rows_h;
++   if (show_ft)
++      content_bottom = std::max(content_bottom, ft_y + (d_top + d_h) * small_f + s - pad_y);
++   const bool graph = on(p.legion_show_graph);
++   const float graph_h = graph ? p.legion_graph_height * s : 0;
++   const float graph_top = content_bottom + gap;
++   const float box_h = (graph ? graph_top + graph_h : content_bottom) + pad_y;
+    window_size = ImVec2(box_w, box_h);
+ 
+    ImGui::Begin("Main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
+@@ -156,26 +250,60 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const ImVec2 o = ImGui::GetWindowPos();
+    const ImU32 text = legion_col(p.legion_text_color, p.legion_text_alpha);
+    const ImU32 bar = legion_col(p.legion_bar_color, p.legion_bar_alpha);
++   auto put = [&](float size, float px, float py, const char* t) { dl->AddText(font, size, ImVec2(o.x + px, o.y + py), text, t); };
++   auto put_r = [&](float size, float right, float py, const char* t) { put(size, right - text_w(font, size, t), py, t); };
+ 
+    dl->AddRectFilled(o, ImVec2(o.x + box_w, o.y + box_h), legion_col(p.legion_bg_color, p.legion_bg_alpha), p.legion_radius * s);
+ 
+-   const float x1 = o.x + pad_x, x2 = x1 + c1 + col_gap, x3 = x2 + c2 + col_gap;
+-   const float x4 = x3 + c3 + power_gap, x5 = x4 + c4 + col_gap;
+-   auto row = [&](float top, const char* label, int load, const char* pct, const char* temp) {
+-      const float ty = top + (row_h - row_f) / 2;
+-      dl->AddText(font, row_f, ImVec2(x1, ty), text, label);
+-      const float by = top + (row_h - bar_h) / 2;
+-      if (load > 0)
+-         dl->AddRectFilled(ImVec2(x2, by), ImVec2(x2 + bar_w * load / 100.f, by + bar_h), bar, p.legion_bar_radius * s);
+-      dl->AddText(font, row_f, ImVec2(x2 + (bar_w - text_w(font, row_f, pct)) / 2, ty), text, pct);
+-      dl->AddText(font, row_f, ImVec2(x3 + c3 - text_w(font, row_f, temp), ty), text, temp);
+-   };
+-   const float top0 = o.y + pad_y, top1 = top0 + row_h + row_gap;
+-   row(top0, "CPU", cpu_load, cpu_pct, cpu_t);
+-   row(top1, "GPU", gpu_load, gpu_pct, gpu_t);
+-
+-   dl->AddText(font, big_f, ImVec2(x4, o.y + fps_top), text, soc);
+-   dl->AddText(font, big_f, ImVec2(x5 + c5 - text_w(font, big_f, fps), o.y + fps_top), text, fps);
+-   dl->AddText(font, small_f, ImVec2(x5 + c5 - text_w(font, small_f, ft), o.y + ft_top), text, ft);
++   if (on(p.legion_show_clock)) {
++      put(big_f, x_clock, big_top, hhmm);
++      // am/pm small, on the time's baseline
++      const float base = big_top + font->Ascent * big_f / font->FontSize;
++      put(small_f, x_clock + text_w(font, big_f, hhmm), base - font->Ascent * small_f / font->FontSize, ampm);
++   }
++   for (int i = 0; i < n; i++) {
++      const Row& r = rows[i];
++      const float top = r_tops[i], ty = top + (r_h - rf) / 2, by = top + (r_h - r_bar_h) / 2;
++      put(rf, x_label, ty, r.label);
++      if (r.load > 0)
++         dl->AddRectFilled(ImVec2(o.x + x_bar, o.y + by), ImVec2(o.x + x_bar + r_bar_w * r.load / 100.f, o.y + by + r_bar_h),
++                           bar, p.legion_bar_radius * s * k);
++      put(rf, x_bar + (r_bar_w - text_w(font, rf, r.pct)) / 2, ty, r.pct);
++      put_r(rf, x_temp_r, ty, r.temp);
++      if (clocks)
++         put_r(rf, x_mhz_r, ty, r.mhz);
++   }
++   put(big_f, x_power, big_top, soc);
++   if (on(p.legion_show_memory)) {
++      const float t0 = pad_y + (row_h - row_f) / 2, t1 = t0 + row_h + row_gap;
++      put(row_f, x_mem, t0, "RAM");
++      put_r(row_f, x_mem_r, t0, ram);
++      put(row_f, x_mem, t1, "VRAM");
++      put_r(row_f, x_mem_r, t1, vram);
++   }
++   put_r(fps_f, x_fps_r, fps_y, fps);
++   if (show_ft)
++      put_r(small_f, x_fps_r, ft_y, ft);
++
++   // Frametime graph: the last frames, newest on the right, from 0 up to the
++   // slowest in view (at least twice the average).
++   if (graph && frametime_data.size() > 1) {
++      const auto& ftd = frametime_data;
++      float top_ms = 0, sum = 0;
++      for (float v : ftd) {
++         top_ms = std::max(top_ms, v);
++         sum += v;
++      }
++      top_ms = std::max({top_ms, 2 * sum / ftd.size(), 1.f});
++      const ImU32 line = legion_col(p.legion_graph_color, p.legion_graph_alpha);
++      const ImU32 fill = legion_col(p.legion_graph_color, p.legion_graph_alpha * 0.25f);
++      const float gx = o.x + pad_x, gw = box_w - 2 * pad_x, gb = o.y + graph_top + graph_h;
++      std::vector<ImVec2> pts(ftd.size());
++      for (size_t i = 0; i < ftd.size(); i++)
++         pts[i] = ImVec2(gx + gw * i / (ftd.size() - 1), gb - graph_h * std::min(ftd[i], top_ms) / top_ms);
++      for (size_t i = 0; i + 1 < pts.size(); i++)
++         dl->AddQuadFilled(pts[i], pts[i + 1], ImVec2(pts[i + 1].x, gb), ImVec2(pts[i].x, gb), fill);
++      dl->AddPolyline(pts.data(), int(pts.size()), line, ImDrawFlags_None, std::max(1.f, 1.5f * s));
++   }
+    ImGui::End();
+ }
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index d1da713..69e3ba5 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -16,6 +16,7 @@
+ #include <sstream>
+ #include <fstream>
+ #include <algorithm>
++#include <cmath>
+ #include <cctype>
+ #include <array>
+ #include <functional>
+@@ -593,6 +594,17 @@ parse_ftrace(const char *str) {
+ #define parse_legion_bg_color(s) parse_color(s)
+ #define parse_legion_text_color(s) parse_color(s)
+ #define parse_legion_bar_color(s) parse_color(s)
++#define parse_legion_show_clock(s) parse_float(s)
++#define parse_legion_show_cpu(s) parse_float(s)
++#define parse_legion_show_gpu(s) parse_float(s)
++#define parse_legion_show_clocks(s) parse_float(s)
++#define parse_legion_show_memory(s) parse_float(s)
++#define parse_legion_show_frametime(s) parse_float(s)
++#define parse_legion_show_graph(s) parse_float(s)
++#define parse_legion_fps_font(s) parse_float(s)
++#define parse_legion_graph_height(s) parse_float(s)
++#define parse_legion_graph_alpha(s) parse_float(s)
++#define parse_legion_graph_color(s) parse_color(s)
+ #define parse_width(s) parse_unsigned(s)
+ #define parse_height(s) parse_unsigned(s)
+ #define parse_vulkan_present_mode(s) parse_str(s)
+@@ -961,6 +973,17 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_bg_color = 0x020202;
+    params->legion_text_color = 0xffffff;
+    params->legion_bar_color = 0xff5800;
++   params->legion_show_clock = 0;
++   params->legion_show_cpu = 1;
++   params->legion_show_gpu = 1;
++   params->legion_show_clocks = 0;
++   params->legion_show_memory = 0;
++   params->legion_show_frametime = 1;
++   params->legion_show_graph = 0;
++   params->legion_fps_font = 0;
++   params->legion_graph_height = 24;
++   params->legion_graph_alpha = 0.8;
++   params->legion_graph_color = 0xff5800;
+    params->battery_color =0xff9078;
+    params->fsr_steam_sharpness = -1;
+    params->picmip = -17;
+@@ -1142,6 +1165,17 @@ parse_overlay_config(struct overlay_params *params,
+          params->width += 7 * params->font_size * params->font_scale;
+    }
+ 
++   // Legion HUD: build the font at the largest size the layout draws (FPS on auto
++   // can fill both rows), so big text is scaled down, never blurred up.
++   {
++      const float rows_h = 2 * std::max(params->legion_bar_height, params->legion_row_font) + params->legion_row_gap;
++      const float fps = params->legion_fps_font > 0 ? params->legion_fps_font : rows_h / 0.7f;
++      const float largest = std::max({params->legion_big_font, fps, params->legion_row_font}) *
++                            (params->legion_scale > 0 ? params->legion_scale : 1.f);
++      params->font_size = std::clamp(std::ceil(largest), 24.f, 128.f);
++      params->font_size_text = params->font_size;
++   }
++
+    // If secondary font size not set, compute it from main font_size
+    if (!params->font_size_secondary) {
+       float coeff = params->no_small_font ? 1 : 0.55;
+@@ -1254,6 +1288,11 @@ parse_overlay_config(struct overlay_params *params,
+    params->enabled[OVERLAY_PARAM_ENABLED_cpu_stats] = 1;
+    params->enabled[OVERLAY_PARAM_ENABLED_cpu_temp] = 1;
+    params->enabled[OVERLAY_PARAM_ENABLED_gpu_stats] = 1;
++   // and the CPU clock and RAM only when the HUD shows them.
++   if (params->legion_show_clocks > 0.5f)
++      params->enabled[OVERLAY_PARAM_ENABLED_cpu_mhz] = 1;
++   if (params->legion_show_memory > 0.5f)
++      params->enabled[OVERLAY_PARAM_ENABLED_ram] = 1;
+ 
+    {
+       std::lock_guard<std::mutex> lock(config_mtx);
+diff --git a/src/overlay_params.h b/src/overlay_params.h
+index 55dfc8b..1845144 100644
+--- a/src/overlay_params.h
++++ b/src/overlay_params.h
+@@ -230,6 +230,17 @@ struct Tracepoint;
+    OVERLAY_PARAM_CUSTOM(legion_bg_color)            \
+    OVERLAY_PARAM_CUSTOM(legion_text_color)          \
+    OVERLAY_PARAM_CUSTOM(legion_bar_color)           \
++   OVERLAY_PARAM_CUSTOM(legion_show_clock)\
++   OVERLAY_PARAM_CUSTOM(legion_show_cpu)\
++   OVERLAY_PARAM_CUSTOM(legion_show_gpu)\
++   OVERLAY_PARAM_CUSTOM(legion_show_clocks)\
++   OVERLAY_PARAM_CUSTOM(legion_show_memory)\
++   OVERLAY_PARAM_CUSTOM(legion_show_frametime)\
++   OVERLAY_PARAM_CUSTOM(legion_show_graph)\
++   OVERLAY_PARAM_CUSTOM(legion_fps_font)\
++   OVERLAY_PARAM_CUSTOM(legion_graph_height)\
++   OVERLAY_PARAM_CUSTOM(legion_graph_alpha)\
++   OVERLAY_PARAM_CUSTOM(legion_graph_color)\
+    OVERLAY_PARAM_CUSTOM(fsr_steam_sharpness)         \
+    OVERLAY_PARAM_CUSTOM(fcat_screen_edge)            \
+    OVERLAY_PARAM_CUSTOM(fcat_overlay_width)          \
+@@ -340,6 +351,18 @@ struct overlay_params {
+    unsigned legion_bg_color;
+    unsigned legion_text_color;
+    unsigned legion_bar_color;
++   // What it shows (1 on, 0 off), the FPS size (0: auto) and the frametime graph.
++   float legion_show_clock;
++   float legion_show_cpu;
++   float legion_show_gpu;
++   float legion_show_clocks;
++   float legion_show_memory;
++   float legion_show_frametime;
++   float legion_show_graph;
++   float legion_fps_font;
++   float legion_graph_height;
++   float legion_graph_alpha;
++   unsigned legion_graph_color;
+    unsigned vsync;
+    std::string vulkan_present_mode;
+    std::optional<VkPresentModeKHR> m_vulkan_present_mode;
