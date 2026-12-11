@@ -13,6 +13,7 @@
   kbdlight tune set MODE [--ac|--battery] [--on|--off] [--sustained W] [--slow W] [--fast W] [--undervolt N | --no-undervolt]
                     [--min-clock MHZ | --no-min-clock] [--max-clock MHZ | --no-max-clock]
                     [--boost | --no-boost] [--gpu auto|low|high | --gpu-range MIN MAX]
+                    [--wifi-power-save | --no-wifi-power-save]  (battery only; always off on AC)
                     (default: the current power source; battery has power-saver and balanced only)
   kbdlight tune apply [MODE]       apply tuning now (default: current mode, current power source)
   kbdlight tune verify [STEPS]     measure that a CO offset really lowers core voltage (default -10)
@@ -75,6 +76,10 @@ def main():
     bo = ts.add_mutually_exclusive_group()
     bo.add_argument("--boost", dest="boost", action="store_const", const=True)
     bo.add_argument("--no-boost", dest="boost", action="store_const", const=False)
+    wp = ts.add_mutually_exclusive_group()
+    wp.add_argument("--wifi-power-save", dest="wifi", action="store_const", const=True,
+                    help="battery only: Wi-Fi power saving (always off on AC)")
+    wp.add_argument("--no-wifi-power-save", dest="wifi", action="store_const", const=False)
     gp = ts.add_mutually_exclusive_group()
     gp.add_argument("--gpu", choices=[lv for lv in core.GPU_LEVELS if lv != "range"],
                     help="GPU performance level")
@@ -180,6 +185,10 @@ def main():
                     t["max_clock_enabled"] = False
                 if args.boost is not None:
                     t["boost"] = args.boost
+                if args.wifi is not None:
+                    if args.wifi and src != "battery":
+                        raise ValueError("--wifi-power-save is only for battery; on AC it is always off")
+                    t["wifi_power_save"] = args.wifi
                 if args.gpu:
                     t["gpu_level"] = args.gpu
                 if args.gpu_range:
@@ -212,6 +221,8 @@ def main():
                                        else t["gpu_level"])
                     if m == core.EXTREME:
                         clk += f"  temp {t['temp_limit']} C"
+                    if src == "battery":
+                        clk += f"  wifi-ps {'on' if t['wifi_power_save'] else 'off'}"
                     print(f"  {core.TUNING_LABELS[m]:12} {state} {t['sustained']}/{t['slow']}/{t['fast']} W"
                           f"  undervolt {t['undervolt'] if t['undervolt_enabled'] else 'off':>3}  {clk}")
             live = core.live_limits()

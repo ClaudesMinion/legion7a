@@ -30,6 +30,10 @@ goes through the root helper legion7a-fan (one sudo, kept running); without
 it, the curves stay off, since one fan alone makes the firmware run the other
 flat out.
 
+Wi-Fi power saving follows the battery mode's switch and is off on AC. It is set
+with the tuning, and again 2 s after each new network connection, because
+NetworkManager puts its own default back then.
+
 Display: a few seconds after a plug / unplug, and 10 s after start-up, it applies
 that power source's display settings (refresh rate, adaptive sync, HDR, backlight
 power saving) and scheduler mode; at start-up also KDE's brightness for it, which
@@ -516,6 +520,7 @@ def main():
                 log(f"tuning: {core.apply_tuning(key[1])}")
         except (core.KbdLightError, OSError) as e:
             log(f"tuning failed: {e}")
+        wifi_now()  # also when the tuning failed, so AC always ends up with it off
         try:
             fan.update(core.effective_mode())
         except (core.KbdLightError, OSError) as e:
@@ -524,6 +529,36 @@ def main():
         return False
 
     tune_ref["fn"] = tune
+
+    wifi_timer = {"id": None}
+
+    def wifi_now():
+        try:
+            done = core.apply_wifi()
+            if done:
+                log("; ".join(done))
+        except (core.KbdLightError, OSError) as e:
+            log(f"Wi-Fi power saving: {e}")
+
+    def on_nm_device(new_state, _old_state, _reason):
+        if new_state != 100:  # NM_DEVICE_STATE_ACTIVATED
+            return
+        if wifi_timer["id"] is not None:
+            GLib.source_remove(wifi_timer["id"])
+
+        def fire():
+            wifi_timer["id"] = None
+            wifi_now()
+            return False
+
+        wifi_timer["id"] = GLib.timeout_add(2000, fire)
+
+    bus.add_signal_receiver(
+        on_nm_device,
+        signal_name="StateChanged",
+        dbus_interface="org.freedesktop.NetworkManager.Device",
+        bus_name="org.freedesktop.NetworkManager",
+    )
 
     display_for = {"timer": None, "brightness": False, "profile": False}
 

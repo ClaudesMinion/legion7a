@@ -27,6 +27,7 @@ optdepends=(
   'ryzen_smu-dkms-git: read the limits in force (status line, sweep, change-only applies)'
   'python-pillow: install.sh resizing a local PNG icon'
   'kscreen: Display page (refresh rate, adaptive sync, HDR, backlight power saving)'
+  'iw: Wi-Fi power saving on battery'
   'scx-tools: CPU scheduler setting (scxctl)'
   'efibootmgr: Restart into Windows button (dual boot)'
   'acpi_call-dkms: fan curves (sets the right fan, which the kernel driver leaves out)'
@@ -50,9 +51,9 @@ package() {
 
   # App code; /usr/bin links resolve back here, where the scripts find their library.
   install -Dm755 kbdlight kbdlight-gui kbdlightd -t "$lib/"
-  # Root helpers for the key remap, Restart into Windows and the right fan (run through sudo;
+  # Root helpers for the key remap, Restart into Windows, the right fan and Wi-Fi (run through sudo;
   # see sudoers.example).
-  install -Dm755 legion7a-keymap legion7a-bootnext legion7a-fan -t "$lib/"
+  install -Dm755 legion7a-keymap legion7a-bootnext legion7a-fan legion7a-wifi -t "$lib/"
   install -Dm644 kbdlight_core.py legion7a_ui.py co_verify.py tune_sweep.py legion7a.svg -t "$lib/"
   install -d "$pkgdir/usr/bin"
   for f in kbdlight kbdlight-gui kbdlightd; do
