@@ -60,7 +60,7 @@ QLabel[role="status"] {{ color: {MUTED}; padding: 4px 2px; }}
 QLabel[role="brand"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13pt; font-weight: 700; }}
 QLabel[role="value"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 11pt; }}
 QGroupBox[metric="true"] {{ padding: 18px 20px 16px 20px; }}
-QGroupBox[dressed="true"] {{ padding: 16px 20px 14px 20px; }}
+QGroupBox[dressed="true"] {{ padding: 14px 20px 12px 20px; }}
 QGroupBox QLabel[role="headTitle"]:disabled, QGroupBox QLabel[role="headSub"]:disabled {{ color: #5b647a; }}
 QLabel[role="headTile"]:disabled {{ background: #151925; border-color: #20263a; }}
 QLabel[role="headTile"] {{ background: #1d2240; border: 1px solid #2c3463; border-radius: 10px; }}
@@ -103,7 +103,7 @@ QGroupBox {{
     font-size: 12pt;
     font-weight: 600;
 }}
-QGroupBox[compact="true"] {{ padding: 10px 20px 10px 20px; }}
+QGroupBox[compact="true"] {{ padding: 8px 20px 8px 20px; }}
 QGroupBox QLabel[role="cardtitle"] {{ color: {TEXT}; font-size: 12pt; font-weight: 600; padding-right: 10px; }}
 QGroupBox::title {{
     subcontrol-origin: padding;
