@@ -2,7 +2,7 @@
 
 Everything here is presentation only. The pages in kbdlight-gui keep all the logic.
 """
-from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
@@ -55,7 +55,7 @@ QLabel:disabled {{ color: #5b647a; }}
 QLabel[role="title"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 24pt; font-weight: 700; }}
 QLabel[role="subtitle"] {{ color: #a9b1c3; font-size: 11pt; }}
 QLabel[role="muted"] {{ color: {MUTED}; }}
-QLabel[role="eyebrow"] {{ color: {MUTED}; font-size: 8.5pt; }}
+QLabel[role="eyebrow"] {{ color: {MUTED}; font-size: 9pt; }}
 QLabel[role="status"] {{ color: {MUTED}; padding: 4px 2px; }}
 QLabel[role="brand"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13pt; font-weight: 700; }}
 QLabel[role="value"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 11pt; }}
@@ -69,12 +69,24 @@ QGroupBox QLabel[role="headTitle"] {{ font-family: {_qss_families(HEADING_FONTS)
 QGroupBox QLabel[role="headSub"] {{ color: {MUTED}; font-size: 9pt; }}
 QGroupBox QLabel[role="hero"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 20pt;
                                 font-weight: 700; color: white; }}
-QGroupBox QLabel[role="heroCaption"] {{ color: {MUTED}; font-size: 7.5pt; font-weight: 600; }}
+QGroupBox QLabel[role="heroCaption"] {{ color: {MUTED}; font-size: 9pt; font-weight: 600; }}
 QGroupBox QLabel[role="rowLabel"] {{ color: {MUTED}; }}
 QGroupBox QLabel[role="reading"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 10.5pt; color: {TEXT}; }}
 QGroupBox QLabel[role="note"] {{ color: {MUTED}; font-size: 9.5pt; }}
 QGroupBox QLabel[role="empty"] {{ color: {TEXT_SOFT}; font-size: 10.5pt; }}
 QGroupBox QFrame[role="rule"] {{ background: #20283a; border: none; }}
+QGroupBox[metric="true"] QWidget {{ font-size: 11.5pt; }}
+QGroupBox[metric="true"] QLabel[role="headTitle"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13.5pt;
+                                                   font-weight: 700; color: {TEXT}; }}
+QGroupBox[metric="true"] QLabel[role="headSub"] {{ color: {MUTED}; font-size: 10pt; }}
+QGroupBox[metric="true"] QLabel[role="hero"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 22pt;
+                                               font-weight: 700; color: white; }}
+QGroupBox[metric="true"] QLabel[role="heroCaption"] {{ color: {MUTED}; font-size: 9.5pt; font-weight: 600; }}
+QGroupBox[metric="true"] QLabel[role="rowLabel"] {{ color: {MUTED}; font-size: 11.5pt; }}
+QGroupBox[metric="true"] QLabel[role="reading"] {{ font-family: {_qss_families(MONO_FONTS)}; font-size: 11.5pt;
+                                                  color: {TEXT}; }}
+QGroupBox[metric="true"] QLabel[role="note"] {{ color: {MUTED}; font-size: 10.5pt; }}
+QGroupBox[metric="true"] QLabel[role="empty"] {{ color: {TEXT_SOFT}; font-size: 11.5pt; }}
 QLabel[role="warning"] {{ background: #3a1620; color: #ffd6de; border: 1px solid #6b2232;
                          border-radius: 12px; padding: 10px 14px; }}
 
@@ -146,7 +158,7 @@ QPushButton[card="true"] QLabel {{ background: transparent; }}
 QLabel[role="cardTitle"] {{ font-family: {_qss_families(HEADING_FONTS)}; font-size: 13pt; font-weight: 700; color: white; }}
 QLabel[role="cardDesc"] {{ color: #a9b1c3; font-size: 9.5pt; }}
 QLabel[role="badge"] {{ background: {TRACK}; color: {TEXT_SOFT}; border-radius: 9px;
-                       padding: 2px 8px; font-size: 8pt; font-weight: 600; }}
+                       padding: 2px 8px; font-size: 9pt; font-weight: 600; }}
 QLabel[role="iconTile"] {{ background: #222838; border-radius: 12px; }}
 QLabel[role="iconTile"][on="true"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
     stop:0 {CYAN}, stop:0.55 {VIOLET}, stop:1 {MAGENTA}); }}
@@ -305,6 +317,8 @@ ICONS = {
                'A5 5 0 0 1 7 7z"/><path d="M7 10v4M5 12h4M15.5 11h.01M18 13h.01"/>',
     "overlay": '<rect x="2" y="4" width="20" height="14" rx="2"/><rect x="5" y="7" width="7" height="4" rx="1"/>'
                '<path d="M8 22h8M12 18v4"/>',
+    "cross": '<path d="M6 6l12 12M18 6L6 18"/>',
+    "wifi": '<path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><path d="M12 19h.01"/>',
     "sync": '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/>'
             '<path d="M20 21v-5h-5"/>',
     "bolt": '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
@@ -336,7 +350,7 @@ def temp_color(c):
 
 def reading(number, unit="", color=TEXT):
     """Rich text for a live value: the number bright, its unit smaller and muted."""
-    u = f'<span style="color:{MUTED}; font-size:8.5pt;">&#8202;{unit}</span>' if unit else ""
+    u = f'<span style="color:{MUTED}; font-size:9.5pt;">&#8202;{unit}</span>' if unit else ""
     return f'<span style="color:{color};">{number}</span>{u}'
 
 
@@ -415,7 +429,11 @@ def dress_card(box, icon_name, title, subtitle=""):
     outer = QVBoxLayout(box)
     outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(10)
-    outer.addLayout(card_header(icon_name, title, subtitle))
+    head = card_header(icon_name, title, subtitle)
+    right = getattr(box, "head_right", None)  # a control that belongs in the heading, on the right
+    if right is not None:
+        head.addWidget(right, 0, Qt.AlignVCenter)
+    outer.addLayout(head)
     outer.addWidget(body, 1)
     repolish(box)
 
@@ -441,17 +459,82 @@ def tab_icons(root, labels):
                 tabs.setTabIcon(i, icon(name, TEXT_SOFT, 16))
 
 
+def flash_saved(button, ok=True):
+    """Confirm a Save on the button itself: it reads "Saved" with a tick and a green
+    edge (red "Not saved" on failure) that fades back to normal over about 1.6 s."""
+    old = getattr(button, "_flash", None)
+    if old is not None:  # pressed again mid-flash: finish the last one first
+        old.stop()
+        old.finished.emit()
+    rgb = QColor(GREEN if ok else HOT)
+    r, g, b = rgb.red(), rgb.green(), rgb.blue()
+    primary = bool(button.property("primary"))
+    text, ico, min_w = button.text(), button.icon(), button.minimumWidth()
+    button.setMinimumWidth(button.width())  # the shorter word mustn't shift the row
+    button.setText("Saved" if ok else "Not saved")
+    button.setIcon(icon("check" if ok else "cross", "white" if primary else (GREEN if ok else HOT), 16))
+    anim = QVariantAnimation(button)
+    anim.setStartValue(1.0)
+    anim.setEndValue(0.0)
+    anim.setDuration(1600)
+    anim.setEasingCurve(QEasingCurve.InCubic)  # holds, then fades
+
+    def mix(hex_color, a):  # hex_color blended toward the flash colour by a (0..1)
+        c = QColor(hex_color)
+        return (f"rgb({round(c.red() + (r - c.red()) * a)},{round(c.green() + (g - c.green()) * a)},"
+                f"{round(c.blue() + (b - c.blue()) * a)})")
+
+    def paint(a):
+        a = float(a)
+        if primary:  # the gradient turns green, then flows back (no border: nothing moves)
+            button.setStyleSheet(
+                "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+                f"stop:0 {mix(CYAN, a)}, stop:0.55 {mix(VIOLET, a * 0.9)}, stop:1 {mix(MAGENTA, a)}); }}")
+        else:
+            button.setStyleSheet(f"QPushButton {{ border: 1px solid rgba({r},{g},{b},{a:.2f});"
+                                 f" background: rgba({r},{g},{b},{0.16 * a:.3f}); }}")
+
+    def done():
+        button.setStyleSheet("")
+        button.setText(text)
+        button.setIcon(ico)
+        button.setMinimumWidth(min_w)
+        button._flash = None
+
+    anim.valueChanged.connect(paint)
+    anim.finished.connect(done)
+    button._flash = anim
+    paint(1.0)
+    anim.start(QVariantAnimation.DeleteWhenStopped)
+
+
+def head_tile(icon_name, size=36):
+    """The violet icon tile that starts a card's heading (also used inline on slim cards)."""
+    tile = set_role(QLabel(), "headTile")
+    tile.setFixedSize(size, size)
+    tile.setAlignment(Qt.AlignCenter)
+    tile.setPixmap(icon_pixmap(icon_name, ACCENT, round(size * 0.56), 1.8))
+    return tile
+
+
+def inline_title(icon_name, text):
+    """A slim card's name with its icon tile, for the start of its one row."""
+    w = QWidget()
+    row = QHBoxLayout(w)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(10)
+    row.addWidget(head_tile(icon_name, 30), 0, Qt.AlignVCenter)
+    row.addWidget(set_role(QLabel(text), "cardtitle"), 0, Qt.AlignVCenter)
+    return w
+
+
 def card_header(icon_name, title, subtitle=""):
     """A card's heading: an icon tile, the name, and a muted line under it.
     Returns the row's layout; add anything for the right-hand side to it."""
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(12)
-    tile = set_role(QLabel(), "headTile")
-    tile.setFixedSize(36, 36)
-    tile.setAlignment(Qt.AlignCenter)
-    tile.setPixmap(icon_pixmap(icon_name, ACCENT, 20, 1.8))
-    row.addWidget(tile, 0, Qt.AlignVCenter)
+    row.addWidget(head_tile(icon_name), 0, Qt.AlignVCenter)
     text = QVBoxLayout()
     text.setSpacing(1)
     text.addWidget(set_role(QLabel(title), "headTitle"))

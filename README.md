@@ -42,9 +42,9 @@ system. Other BIOS or EC versions may change firmware behaviour.
 |---|---|
 | ![Extreme tuning](docs/screenshots/tuning-extreme.png) | ![Battery tuning](docs/screenshots/tuning-battery.png) |
 
-| Fan Control | Display |
+| Fan control | Display |
 |---|---|
-| ![Fan Control tab](docs/screenshots/fan-control.png) | ![Display page](docs/screenshots/display.png) |
+| ![Fan control page](docs/screenshots/fan-control.png) | ![Display page](docs/screenshots/display.png) |
 
 | System | |
 |---|---|
@@ -210,7 +210,7 @@ systemctl --user restart kbdlightd
 
 | File | What it is |
 |---|---|
-| `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan Control, Display, Keyboard, System pages) |
+| `kbdlight-gui` | The Legion 7a app (Power mode, Tuning, Fan control, Display, Keyboard, System pages) |
 | `legion7a-keymap` | Root helper (run through sudo) that remaps the two keys beside the up arrow |
 | `legion7a-bootnext` | Root helper (run through sudo) that sets Windows as the next start, once |
 | `legion7a-fan` | Root helper (run through sudo) that sets and reads the right fan, which the kernel driver leaves out, and the power light's brightness |

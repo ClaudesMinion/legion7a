@@ -529,9 +529,7 @@ class ModeTuningEditor(QWidget):
             temp_box.setProperty("compact", True)
             tf = QFormLayout(temp_box)
             self.temp = _SliderSpin(*core.TEMP_RANGE, " °C", self._changed)
-            name = QLabel("CPU temperature limit")
-            name.setProperty("role", "cardtitle")
-            tf.addRow(name, self.temp)
+            tf.addRow(ui.inline_title("thermo", "CPU temperature limit"), self.temp)
 
         # GPU: the graphics driver's performance level and clock range.
         gpu = QGroupBox("GPU (Radeon graphics)")
@@ -572,11 +570,12 @@ class ModeTuningEditor(QWidget):
         self.undervolt = _SliderSpin(core.UNDERVOLT_MIN, 0, "", self._changed)
         uf.addRow(self.undervolt_on)
         uf.addRow("Curve Optimizer, all cores", self.undervolt)
-        warn = QLabel("<i>Save to apply at boot.</i>")
+        warn = ui.set_role(QLabel("Applies now for testing. The page's Save doesn't include it, "
+                                  "so a crash can't come back at boot."), "muted")
         warn.setWordWrap(True)
         uf.addRow(warn)
         self.uv_saved_label = ui.set_role(QLabel(), "muted")
-        self.uv_save = QPushButton("Save")
+        self.uv_save = QPushButton("Save for boot")
         self.uv_save.clicked.connect(lambda: self._on_uv_save and self._on_uv_save(self))
         uv_row = QHBoxLayout()  # what's saved, with Save beside it on the right
         uv_row.addWidget(self.uv_saved_label, 1)
@@ -636,6 +635,7 @@ class ModeTuningEditor(QWidget):
             wifi_box = QGroupBox()
             wifi_box.setProperty("compact", True)
             wf = QHBoxLayout(wifi_box)
+            wf.addWidget(ui.head_tile("wifi", 30))
             self.wifi = ui.ToggleSwitch("Wi-Fi power saving")
             self.wifi.toggled.connect(self._changed)
             wf.addWidget(self.wifi)
@@ -813,12 +813,14 @@ class TuningPage(QWidget):
                 self.editors[(src, m)] = ed
                 tabs.addTab(ed, core.TUNING_LABELS[m])
             tabs.currentChanged.connect(lambda _i: self.mode_changed())
+            tabs.setCornerWidget(self._source_switch(src), Qt.TopRightCorner)
             self.sources.addTab(tabs, core.SOURCE_LABELS[src])
+        self.sources.tabBar().hide()  # AC / Battery is the switch beside the mode tabs instead
         self.sources.currentChanged.connect(lambda _i: self.mode_changed())
 
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
-        save = QPushButton("Save")
+        save = self.save_btn = QPushButton("Save")
         save.clicked.connect(self._save)
         self.apply = QPushButton()
         self.apply.setProperty("primary", True)
@@ -853,6 +855,25 @@ class TuningPage(QWidget):
             pass
         self._dirty = False
         self.mode_changed()
+
+    def _source_switch(self, here):
+        """AC power / Battery, at the right end of one source's row of mode tabs. Each
+        source's tabs carry their own copy, with their own source picked."""
+        w = QWidget()
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 0, 0, 6)
+        row.setSpacing(6)
+        for src in core.SOURCES:
+            b = QPushButton(ui.icon("plug" if src == "ac" else "battery", ui.TEXT_SOFT, 16),
+                            core.SOURCE_LABELS[src])
+            b.setProperty("segment", True)
+            b.setCheckable(True)
+            b.setChecked(src == here)
+            # This copy always shows its own source picked; the click swaps the whole row.
+            b.clicked.connect(lambda _c=False, b=b, src=src: (
+                b.setChecked(src == here), self.sources.setCurrentIndex(core.SOURCES.index(src))))
+            row.addWidget(b)
+        return w
 
     def show_current(self):
         """Open the editor for the power source and mode in use now."""
@@ -939,6 +960,7 @@ class TuningPage(QWidget):
             ed.set_undervolt_state(tests[(src, m)])
         self._dirty = False
         msg = "Saved."
+        button = self.apply if apply_now else self.save_btn
         if not apply_now:
             # Save also updates the mode in use right now (e.g. turning its override
             # off puts the firmware's limits back). Other modes apply when selected.
@@ -954,9 +976,11 @@ class TuningPage(QWidget):
                     msg += " Applied " + core.apply_tuning(m)
                     self._keep_live_undervolt()
                 else:
+                    ui.flash_saved(button)
                     return self._switch_to(m)
             except (core.KbdLightError, OSError, ValueError) as e:
                 msg += f" Failed: {e}"
+        ui.flash_saved(button, ok="Failed" not in msg and "Could not" not in msg)
         self._show_status(msg)
 
     def _current_editor(self):
@@ -982,6 +1006,7 @@ class TuningPage(QWidget):
         saved = core.load_tuning(ed.source)[ed.mode]
         ed.saved_uv = (saved["undervolt_enabled"], saved["undervolt"])
         ed._refresh()
+        ui.flash_saved(ed.uv_save)
         label = f"{core.TUNING_LABELS[ed.mode]} on {'AC' if ed.source == 'ac' else 'battery'}"
         self._show_status(f"Undervolt for {label} saved: "
                           f"<b>{saved['undervolt'] if saved['undervolt_enabled'] else 'off'}</b>. "
@@ -1140,6 +1165,7 @@ class FanCurveEditor(QWidget):
         note.setProperty("role", "muted")
         self.graph = FanCurveGraph(self._dragged)
         curve = QGroupBox("Fan curve (CPU temperature → fan speed)")
+        curve.head_right = self.enabled  # the switch sits in the card's heading, on the right
         cl = QVBoxLayout(curve)
         cl.addWidget(self.graph)
         legend = QHBoxLayout()
@@ -1179,7 +1205,7 @@ class FanCurveEditor(QWidget):
         self.smooth.slider.setTickInterval(1)
         rform.addRow(self.smooth)
 
-        reset = QPushButton("Reset to default")
+        reset = QPushButton("Reset to defaults")
         reset.clicked.connect(lambda: (self.set_fan(core.normalize_fan(None)), self._changed()))
         rrow = QHBoxLayout()
         rrow.addStretch()
@@ -1195,7 +1221,6 @@ class FanCurveEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
         layout.addWidget(note)
-        layout.addWidget(self.enabled)
         layout.addWidget(curve)
         layout.addLayout(cols)
         layout.addStretch()
@@ -1277,7 +1302,7 @@ class FanPage(QWidget):
             body = next(iter(self.editors.values()))
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
-        save = QPushButton("Save")
+        save = self.save_btn = QPushButton("Save")
         save.setProperty("primary", True)
         save.clicked.connect(self._save)
         buttons = QHBoxLayout()
@@ -1379,6 +1404,7 @@ class FanPage(QWidget):
             ed.set_fan(core.load_fan(m))
         self._dirty = False
         core.notify_service_fan()
+        ui.flash_saved(self.save_btn)
         self.refresh("Saved.")
 
 
@@ -1702,9 +1728,9 @@ class DisplayPage(QWidget):
         self.status.setWordWrap(True)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(lambda: self.refresh())
-        save = QPushButton("Save")
+        save = self.save_btn = QPushButton("Save")
         save.clicked.connect(lambda: self._save(apply_now=False))
-        apply = QPushButton("Save && apply now")
+        apply = self.apply_btn = QPushButton("Save && apply now")
         apply.setProperty("primary", True)
         apply.setToolTip("Save both, then apply the settings for the power source in use now")
         apply.clicked.connect(lambda: self._save(apply_now=True))
@@ -1757,9 +1783,11 @@ class DisplayPage(QWidget):
                 if kde != core.kde_power_settings(src):
                     core.set_kde_power_settings(src, kde["brightness"], kde["profile"])
         except core.KbdLightError as e:
+            ui.flash_saved(self.apply_btn if apply_now else self.save_btn, ok=False)
             self._show_status(f"<b>Error:</b> {e}")
             return
         self._dirty = False
+        ui.flash_saved(self.apply_btn if apply_now else self.save_btn)
         if apply_now:
             core.notify_service_display()  # the service applies them in half a second
             QTimer.singleShot(2500, lambda: self._show_status("Saved and applied."))
@@ -1889,6 +1917,9 @@ class KeysPanel(QGroupBox):
             self.rows[k] = (action, app)
         row = QHBoxLayout(self)
         row.setSpacing(14)
+        tile = ui.head_tile("keyboard", 30)
+        tile.setToolTip("The two keys beside the up arrow")
+        row.addWidget(tile, 0, Qt.AlignVCenter)
         row.addLayout(forms["pageup"], 5)
         row.addWidget(ArrowKeysArt(), 3)
         row.addLayout(forms["pagedown"], 5)
@@ -1953,10 +1984,11 @@ class KeyboardPage(QWidget):
 
         self.status = ui.set_role(QLabel(), "status")
         self.status.setWordWrap(True)
-        save = QPushButton("Save")
+        save = self.save_btn = QPushButton("Save")
         save.setProperty("primary", True)
         save.clicked.connect(self._save)
-        revert = QPushButton("Apply saved profile")
+        revert = QPushButton("Revert to saved")
+        revert.setToolTip("Drop unsaved changes and put the saved profile back on the keyboard")
         revert.clicked.connect(lambda: self._apply_saved())
         buttons = QHBoxLayout()
         buttons.addWidget(revert)
@@ -2014,6 +2046,7 @@ class KeyboardPage(QWidget):
             p = ed.profile()
             if p is None:
                 self.tabs.setCurrentWidget(ed)
+                ui.flash_saved(self.save_btn, ok=False)
                 self._show_status("Enter a full 6-digit hex colour first.")
                 return
             cfg["profiles"][name] = p
@@ -2024,6 +2057,7 @@ class KeyboardPage(QWidget):
                 keys_msg = f" Keys: {self.keys.save()}."
             except core.KbdLightError as e:
                 keys_msg = f" <b>Keys not saved:</b> {e}."
+        ui.flash_saved(self.save_btn, ok=not keys_msg.startswith(" <b>Keys not saved"))
         self._apply_saved("Saved." + keys_msg)
 
     def _apply_saved(self, msg=""):
@@ -2077,7 +2111,7 @@ class MetricCard(QGroupBox):
             grid = QGridLayout()
             grid.setContentsMargins(0, 2, 0, 0)
             grid.setHorizontalSpacing(18)
-            grid.setVerticalSpacing(7)
+            grid.setVerticalSpacing(5)  # the readings are 11.5pt: rows keep about the same height
             for i, (key, label) in enumerate(rows):
                 if i:
                     rule = QFrame()
@@ -2125,7 +2159,7 @@ def _rpair(a, b, unit=""):
 def _hero(v, unit, digits=0):
     if v is None:
         return "–"
-    return (f'{v:.{digits}f}<span style="color:{ui.MUTED}; font-size:11pt; font-weight:600;">'
+    return (f'{v:.{digits}f}<span style="color:{ui.MUTED}; font-size:12pt; font-weight:600;">'
             f'&#8202;{unit}</span>')
 
 
@@ -2689,7 +2723,7 @@ class Window(QWidget):
         ("performance", "Performance", "Live CPU, GPU and memory readings, and the in-game overlay."),
         ("power", "Power mode", "Pick how the laptop balances speed, heat and battery."),
         ("tuning", "Tuning", "Power limits, undervolt and clocks for each mode. AC and battery keep separate settings."),
-        ("fan", "Fan Control", "A curve from CPU temperature to fan speed for each power mode, on both fans."),
+        ("fan", "Fan control", "A curve from CPU temperature to fan speed for each power mode, on both fans."),
         ("display", "Display", "Screen and brightness settings for AC and battery, switched automatically when you plug in or unplug."),
         ("keyboard", "Keyboard", "Backlight colour and brightness for AC and battery, and the two keys beside the up arrow."),
         ("system", "System", "Firmware settings Linux can change, kept after a restart, and the way into the BIOS setup."),
@@ -2838,7 +2872,7 @@ class Window(QWidget):
 
     def changeEvent(self, ev):
         if ev.type() == QEvent.WindowStateChange:
-            # No live readings while minimized (Performance and Fan Control pages).
+            # No live readings while minimized (Performance and Fan control pages).
             minimized = self.isMinimized()
             self.perf.window_minimized(minimized)
             self.fan.window_minimized(minimized)
