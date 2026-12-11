@@ -10,7 +10,7 @@ import legion7a_ui as ui  # noqa: E402
 
 # The layout is drawn for a 1180 px wide window. The whole UI (fonts, spacing, icons)
 # is shrunk by this factor so it opens at WINDOW_SIZE with the same layout.
-WINDOW_SIZE = (1000, 885)  # the tallest page (Overlay settings) needs about 870
+WINDOW_SIZE = (1000, 885)  # every page fits; the Monitor tab is the tallest
 UI_SCALE = WINDOW_SIZE[0] / 1180
 
 from PySide6.QtCore import (  # noqa: E402
@@ -2073,7 +2073,7 @@ class MetricCard(QGroupBox):
         self.setProperty("metric", True)
         self.values = {}
         lay = QVBoxLayout(self)
-        lay.setSpacing(12)
+        lay.setSpacing(8)
         head = ui.card_header(icon, title, subtitle)
         self.hero_value = None
         if caption:
@@ -2358,7 +2358,7 @@ class PerformancePage(QWidget):
 
     LIVE_MS = 1000
     CARD_QSS = "QGroupBox { padding: 16px 18px 14px 18px; border-radius: 14px; }"  # gets an icon heading
-    METRIC_QSS = "QGroupBox { padding: 16px 18px 16px 18px; border-radius: 14px; }"
+    METRIC_QSS = "QGroupBox { padding: 12px 18px 12px 18px; border-radius: 14px; }"
 
     def __init__(self):
         super().__init__()
@@ -2818,8 +2818,8 @@ class Window(QWidget):
         body = QWidget()
         body.setObjectName("Page")
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(36, 32, 36, 26)
-        lay.setSpacing(18)
+        lay.setContentsMargins(36, 26, 36, 20)
+        lay.setSpacing(14)
         lay.addWidget(ui.page_header(title, subtitle))
         lay.addWidget(page, 1)
         scroll = QScrollArea()
