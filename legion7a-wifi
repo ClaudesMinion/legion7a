@@ -1,0 +1,60 @@
+#!/usr/bin/python3 -I
+"""Turn Wi-Fi power saving on or off with iw.
+
+Run as root (the app calls it through sudo):
+
+    legion7a-wifi on|off
+
+Sets it on every connected Wi-Fi interface and takes nothing else. It only
+changes the 802.11 power save setting, which NetworkManager puts back to its
+own default at the next connection; PCIe power saving (ASPM) and Bluetooth
+aren't touched.
+"""
+import os
+import subprocess
+import sys
+
+NET = "/sys/class/net"
+
+
+def iw():
+    for d in ("/usr/bin", "/usr/sbin", "/bin", "/sbin"):
+        p = os.path.join(d, "iw")
+        if os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def interfaces():
+    """Wi-Fi interfaces that are up (the same rule as kbdlight_core.wifi_interfaces)."""
+    found = []
+    for name in sorted(os.listdir(NET)):
+        try:
+            with open(f"{NET}/{name}/operstate") as f:
+                if os.path.exists(f"{NET}/{name}/phy80211") and f.read().strip() == "up":
+                    found.append(name)
+        except OSError:
+            continue
+    return found
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] not in ("on", "off"):
+        print("usage: legion7a-wifi on|off", file=sys.stderr)
+        return 2
+    tool = iw()
+    if tool is None:
+        print("iw isn't installed", file=sys.stderr)
+        return 1
+    failed = False
+    for name in interfaces():
+        r = subprocess.run([tool, "dev", name, "set", "power_save", argv[0]],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"{name}: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

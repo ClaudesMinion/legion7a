@@ -784,6 +784,56 @@ def apply_gpu(t) -> list:
     return [f"GPU {want}"]
 
 
+# --- Wi-Fi power saving -----------------------------------------------------
+# 802.11 power save (iw's power_save), per battery mode. On AC it is always off.
+# Only this one: PCIe power saving (ASPM) and Bluetooth autosuspend are what make
+# the MT7925 drop out. NetworkManager sets its own default at every connection,
+# so the service applies this again after each one.
+WIFI_HELPER = "legion7a-wifi"
+
+
+def wifi_interfaces() -> list:
+    """Wi-Fi interfaces that are up (the same rule as the legion7a-wifi helper)."""
+    found = []
+    for d in sorted(Path("/sys/class/net").glob("*")):
+        try:
+            if (d / "phy80211").exists() and (d / "operstate").read_text().strip() == "up":
+                found.append(d.name)
+        except OSError:
+            continue
+    return found
+
+
+def wifi_power_save():
+    """True / False if Wi-Fi power saving is on / off, None if unknown or not connected.
+    With several interfaces that disagree, None as well."""
+    import subprocess
+    states = set()
+    for name in wifi_interfaces():
+        try:
+            r = subprocess.run([tool_path("iw"), "dev", name, "get", "power_save"],
+                               capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        m = re.search(r"Power save:\s*(on|off)", r.stdout)
+        states.add(m[1] == "on" if m else None)
+    return states.pop() if len(states) == 1 else None
+
+
+def apply_wifi(mode=None) -> list:
+    """Bring Wi-Fi power saving to the mode's battery setting, or off on AC.
+    Writes only if it differs; returns what it did."""
+    source = current_source()
+    want = load_tuning(source)[mode or effective_mode()]["wifi_power_save"]
+    if not wifi_interfaces() or wifi_power_save() == want:
+        return []
+    helper = root_helper(WIFI_HELPER)
+    if helper is None:
+        raise KbdLightError(f"{WIFI_HELPER} isn't installed, so Wi-Fi power saving can't be changed")
+    _run_sudo([helper, "on" if want else "off"])
+    return [f"Wi-Fi power saving {'on' if want else 'off'}"]
+
+
 def default_tuning(mode):
     s, sl, f = FIRMWARE_LIMITS[mode]
     # Defaults reproduce what the legion-* tuned profiles used to set.
@@ -792,7 +842,7 @@ def default_tuning(mode):
             "undervolt_enabled": False, "undervolt": 0, "temp_limit": TEMP_DEFAULT,
             "min_clock_enabled": fast, "min_clock": 1800,
             "max_clock_enabled": mode == "power-saver", "max_clock": 1800 if mode == "power-saver" else CLOCK_MAX_MHZ,
-            "boost": fast,
+            "boost": fast, "wifi_power_save": False,
             "gpu_level": "auto", "gpu_min_clock": GPU_CLOCK_RANGE[0], "gpu_max_clock": GPU_CLOCK_RANGE[1]}
 
 
@@ -828,6 +878,7 @@ def normalize_tuning(mode, t, source="ac"):
     out["undervolt_enabled"] = bool(out["undervolt_enabled"])
     out["temp_limit"] = max(TEMP_RANGE[0], min(TEMP_RANGE[1], int(out["temp_limit"])))
     out["boost"] = bool(out["boost"])
+    out["wifi_power_save"] = source == "battery" and bool(out["wifi_power_save"])  # never on AC
     for k in ("min_clock", "max_clock"):
         out[k + "_enabled"] = bool(out[k + "_enabled"])
         out[k] = max(CLOCK_MIN_MHZ, min(CLOCK_MAX_MHZ, int(out[k])))
@@ -1121,6 +1172,10 @@ def apply_tuning(mode=None) -> str:
     if abs(current_min_clock() - lo) > 1 or DRY_RUN:
         _run_sudo(["cpupower", "frequency-set", "-d", f"{lo}MHz"])
         done.append(f"min clock {lo} MHz")
+    try:
+        done += apply_wifi(mode)
+    except KbdLightError as e:
+        done.append(str(e))  # minor: doesn't hold up the rest
     done += apply_gpu(t)  # last: a missing udev rule here doesn't hold up the rest
     return f"{mode} on {source}: " + ("; ".join(done) if done else "already in force")
 

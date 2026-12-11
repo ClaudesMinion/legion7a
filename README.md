@@ -87,6 +87,11 @@ and Balanced only)
 - GPU (Radeon 8060S) performance level: Automatic, Lowest clocks, Highest clocks, or
   a clock range (600-3000 MHz) the driver stays within. Set through the graphics
   driver itself, so it doesn't carry ryzenadj's collision risk.
+- Battery only: a Wi-Fi power saving switch for each mode (off at first). The
+  service turns it on when that mode is in use on battery, again after every
+  Wi-Fi reconnect (NetworkManager resets it), and always off on AC. It needs
+  `iw`. Only the Wi-Fi radio's own power save is touched, not PCIe power saving
+  (ASPM) or Bluetooth autosuspend, which can make the MT7925 drop out.
 - Settings are sent 3 s after a mode switch settles, and only what changed is
   sent: ryzenadj talks to the chip's power controller without coordinating with
   the graphics driver, and a collision there can freeze the laptop.
@@ -209,6 +214,7 @@ systemctl --user restart kbdlightd
 | `legion7a-keymap` | Root helper (run through sudo) that remaps the two keys beside the up arrow |
 | `legion7a-bootnext` | Root helper (run through sudo) that sets Windows as the next start, once |
 | `legion7a-fan` | Root helper (run through sudo) that sets and reads the right fan, which the kernel driver leaves out, and the power light's brightness |
+| `legion7a-wifi` | Root helper (run through sudo) that turns Wi-Fi power saving on or off |
 | `kbdlight` | Command line: `power`, `tune`, `fan`, `charge`, `system`, `set`, `profile`, `status`, ... |
 | `kbdlightd` + `kbdlightd.service` | User service: applies profiles, tuning and display settings, syncs Fn+Q |
 | `kbdlight_core.py` | Shared library |
@@ -218,7 +224,7 @@ systemctl --user restart kbdlightd
 | `71-legion7a-extreme.rules` | Lets `wheel` switch firmware power modes |
 | `72-legion7a-settings.rules` | Lets `wheel` set the fan speed, the GPU level and clock range, the battery charge mode, Fn lock, Always-on USB and the camera switch |
 | `tuned/` | `legion-*` tuned profiles, `ppd.conf` mapping, and `fit-base.sh` (stock tuned bases off CachyOS) |
-| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap, legion7a-bootnext, legion7a-fan) and the polkit rule for the CPU scheduler |
+| `packaging/` | Arch PKGBUILD, the sudoers rule (ryzenadj, cpupower, scxctl, legion7a-keymap, legion7a-bootnext, legion7a-fan, legion7a-wifi) and the polkit rule for the CPU scheduler |
 
 ## Licence
 

@@ -170,11 +170,13 @@ What `system-install.sh` does as root:
 - Installs the fan helper as `/usr/local/lib/legion7a/legion7a-fan`
   (root-owned). It only sets or reads fan 1 or 2, to 0 or 1700-5700 RPM, and
   the power light's brightness (1-4), through `acpi_call`, and only on the 83V9.
+- Installs the Wi-Fi helper as `/usr/local/lib/legion7a/legion7a-wifi`
+  (root-owned). It only turns Wi-Fi power saving on or off, with `iw`.
 - Installs the `legion-*` tuned profiles into `/etc/tuned/profiles`.
 - Points `/etc/tuned/ppd.conf` at those profiles. The original is kept as
   `ppd.conf.orig`.
 - Writes `/etc/sudoers.d/legion7a` (checked with `visudo` first). It lets the
-  admin group run `ryzenadj`, `cpupower`, `scxctl` and the three helpers
+  admin group run `ryzenadj`, `cpupower`, `scxctl` and the four helpers
   without a password, and nothing else.
 - Writes `/etc/polkit-1/rules.d/50-legion7a.rules`, so the admin group can
   switch the CPU scheduler without a password.

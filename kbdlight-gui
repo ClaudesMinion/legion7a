@@ -630,6 +630,20 @@ class ModeTuningEditor(QWidget):
         if temp_box:
             grid.addWidget(temp_box, 2, 0, 1, 2)
 
+        # Battery only: Wi-Fi power saving, a slim card across the bottom. On AC it's always off.
+        self.wifi = None
+        if source == "battery":
+            wifi_box = QGroupBox()
+            wifi_box.setProperty("compact", True)
+            wf = QHBoxLayout(wifi_box)
+            self.wifi = ui.ToggleSwitch("Wi-Fi power saving")
+            self.wifi.toggled.connect(self._changed)
+            wf.addWidget(self.wifi)
+            wifi_note = ui.set_role(QLabel("No power savings enabled when on AC"), "muted")
+            wifi_note.setWordWrap(True)
+            wf.addWidget(wifi_note, 1)
+            grid.addWidget(wifi_box, 2, 0, 1, 2)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(16)
@@ -650,6 +664,8 @@ class ModeTuningEditor(QWidget):
         self.max_clock_on.setChecked(t["max_clock_enabled"])
         self.max_clock.setValue(t["max_clock"])
         self.boost.setChecked(t["boost"])
+        if self.wifi:
+            self.wifi.setChecked(t["wifi_power_save"])
         self.gpu_level.setCurrentIndex(core.GPU_LEVELS.index(t["gpu_level"]))
         self.gpu_min.setValue(t["gpu_min_clock"])
         self.gpu_max.setValue(t["gpu_max_clock"])
@@ -668,6 +684,7 @@ class ModeTuningEditor(QWidget):
         t["max_clock_enabled"] = self.max_clock_on.isChecked()
         t["max_clock"] = self.max_clock.value()
         t["boost"] = self.boost.isChecked()
+        t["wifi_power_save"] = bool(self.wifi and self.wifi.isChecked())
         t["gpu_level"] = self.gpu_level.currentData()
         t["gpu_min_clock"] = self.gpu_min.value()
         t["gpu_max_clock"] = self.gpu_max.value()
@@ -768,7 +785,7 @@ class ModeTuningEditor(QWidget):
         # Reset only covers the firmware limits and undervolt; keep the clock settings.
         t = self.tuning()
         for k in ("min_clock_enabled", "min_clock", "max_clock_enabled", "max_clock", "boost",
-                  "gpu_level", "gpu_min_clock", "gpu_max_clock"):
+                  "gpu_level", "gpu_min_clock", "gpu_max_clock", "wifi_power_save"):
             d[k] = t[k]
         self.set_tuning(d)
         self._schedule_uv()
