@@ -469,8 +469,9 @@ def flash_saved(button, ok=True):
     rgb = QColor(GREEN if ok else HOT)
     r, g, b = rgb.red(), rgb.green(), rgb.blue()
     primary = bool(button.property("primary"))
-    text, ico, min_w = button.text(), button.icon(), button.minimumWidth()
-    button.setMinimumWidth(button.width())  # the shorter word mustn't shift the row
+    text, ico = button.text(), button.icon()
+    min_w, max_w = button.minimumWidth(), button.maximumWidth()
+    button.setFixedWidth(button.width())  # the button keeps its size while it says Saved
     button.setText("Saved" if ok else "Not saved")
     button.setIcon(icon("check" if ok else "cross", "white" if primary else (GREEN if ok else HOT), 16))
     anim = QVariantAnimation(button)
@@ -499,6 +500,7 @@ def flash_saved(button, ok=True):
         button.setText(text)
         button.setIcon(ico)
         button.setMinimumWidth(min_w)
+        button.setMaximumWidth(max_w)
         button._flash = None
 
     anim.valueChanged.connect(paint)
@@ -506,6 +508,36 @@ def flash_saved(button, ok=True):
     button._flash = anim
     paint(1.0)
     anim.start(QVariantAnimation.DeleteWhenStopped)
+
+
+def fit_saved(button):
+    """Make a Save button wide enough, from the start, for the tick and "Saved" it shows
+    after a save, so it never changes size."""
+    button.ensurePolished()
+    text, ico = button.text(), button.icon()
+    button.setText("Not saved")  # the longest thing it can say
+    button.setIcon(icon("check", TEXT, 16))
+    need = button.sizeHint().width()
+    button.setText(text)
+    button.setIcon(ico)
+    button.setMinimumWidth(max(button.minimumWidth(), need))
+
+
+def action_bar(left=(), right=()):
+    """The row of page buttons, the same on every page that has one: Refresh and
+    Reset/Revert on the left, Save and the main action on the right. Pages put it last,
+    after a stretch, so it always sits at the very bottom in the same place."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 10, 0, 0)
+    row.setSpacing(10)
+    for w in left:
+        row.addWidget(w)
+    row.addStretch(1)
+    for w in right:
+        if isinstance(w, QPushButton) and w.text().startswith("Save"):
+            fit_saved(w)  # room for "Saved" from the start: no resizing on click
+        row.addWidget(w)
+    return row
 
 
 def head_tile(icon_name, size=36):
