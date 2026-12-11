@@ -1152,13 +1152,13 @@ class FanCurveEditor(QWidget):
         lo_r, hi_r, step = core.fan_range()
         lo_t, hi_t = core.FAN_TEMP_RANGE
 
-        note = QLabel(f"This curve runs both fans in <b>{core.TUNING_LABELS[mode]}</b> mode. Each "
-                      "mode has its own; a mode with its curve off keeps the firmware's fan behaviour.")
-        note.setWordWrap(True)
-        self.enabled = ui.ToggleSwitch(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
+        # No text beside it: the mode tab above says which mode, and a label that names
+        # the mode would move the switch from tab to tab.
+        self.enabled = ui.ToggleSwitch()
+        self.enabled.setAccessibleName(f"Use this fan curve in {core.TUNING_LABELS[mode]} mode")
+        self.enabled.setToolTip("Off: the firmware runs the fans in this mode")
         self.enabled.toggled.connect(self._changed)
 
-        note.setProperty("role", "muted")
         self.graph = FanCurveGraph(self._dragged)
         curve = QGroupBox("Fan curve (CPU temperature → fan speed)")
         curve.head_right = self.enabled  # the switch sits in the card's heading, on the right
@@ -1216,7 +1216,6 @@ class FanCurveEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
-        layout.addWidget(note)
         layout.addWidget(curve)
         layout.addLayout(cols)
         layout.addStretch()
