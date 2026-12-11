@@ -10,7 +10,7 @@ import legion7a_ui as ui  # noqa: E402
 
 # The layout is drawn for a 1180 px wide window. The whole UI (fonts, spacing, icons)
 # is shrunk by this factor so it opens at WINDOW_SIZE with the same layout.
-WINDOW_SIZE = (1000, 940)  # the tallest page (Overlay settings) needs 915
+WINDOW_SIZE = (1000, 885)  # the tallest page (Overlay settings) needs about 870
 UI_SCALE = WINDOW_SIZE[0] / 1180
 
 from PySide6.QtCore import (  # noqa: E402
@@ -576,6 +576,7 @@ class ModeTuningEditor(QWidget):
         uf.addRow(warn)
         self.uv_saved_label = ui.set_role(QLabel(), "muted")
         self.uv_save = QPushButton("Save for boot")
+        ui.fit_saved(self.uv_save)
         self.uv_save.clicked.connect(lambda: self._on_uv_save and self._on_uv_save(self))
         uv_row = QHBoxLayout()  # what's saved, with Save beside it on the right
         uv_row.addWidget(self.uv_saved_label, 1)
@@ -831,12 +832,7 @@ class TuningPage(QWidget):
         reset = QPushButton("Reset to firmware defaults")
         reset.setToolTip("Put the mode shown above back to its firmware defaults (Save to keep it)")
         reset.clicked.connect(lambda: self._editor().reset())
-        # Evenly spaced across the page: equal stretch in every gap.
-        buttons = QHBoxLayout()
-        for i, b in enumerate((refresh, reset, save, self.apply)):
-            if i:
-                buttons.addStretch(1)
-            buttons.addWidget(b)
+        buttons = ui.action_bar((refresh, reset), (save, self.apply))
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.sources)
@@ -1305,12 +1301,11 @@ class FanPage(QWidget):
         save = self.save_btn = QPushButton("Save")
         save.setProperty("primary", True)
         save.clicked.connect(self._save)
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        buttons.addWidget(save)
+        buttons = ui.action_bar((), (save,))
         layout = QVBoxLayout(self)
         layout.addWidget(body)
         layout.addWidget(self.status)
+        layout.addStretch(1)  # the buttons stay at the bottom
         layout.addLayout(buttons)
         if not core.fan_supported():
             for ed in self.editors.values():
@@ -1734,11 +1729,7 @@ class DisplayPage(QWidget):
         apply.setProperty("primary", True)
         apply.setToolTip("Save both, then apply the settings for the power source in use now")
         apply.clicked.connect(lambda: self._save(apply_now=True))
-        buttons = QHBoxLayout()
-        buttons.addWidget(refresh)
-        buttons.addStretch()
-        buttons.addWidget(save)
-        buttons.addWidget(apply)
+        buttons = ui.action_bar((refresh,), (save, apply))
         layout = QVBoxLayout(self)
         layout.addWidget(self.tabs)
         layout.addWidget(self.status)
@@ -1990,10 +1981,7 @@ class KeyboardPage(QWidget):
         revert = QPushButton("Revert to saved")
         revert.setToolTip("Drop unsaved changes and put the saved profile back on the keyboard")
         revert.clicked.connect(lambda: self._apply_saved())
-        buttons = QHBoxLayout()
-        buttons.addWidget(revert)
-        buttons.addStretch()
-        buttons.addWidget(save)
+        buttons = ui.action_bar((revert,), (save,))
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.tabs)
@@ -2484,10 +2472,9 @@ class PerformancePage(QWidget):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 8, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
         self.preview = HudPreview()
-        self.preview.setMinimumHeight(90)
-        self.preview.setMaximumHeight(120)
+        self.preview.setFixedHeight(88)  # a strip is enough to see the HUD; the height goes to the controls
         lay.addWidget(self.preview)
 
         self.look_widgets = {}
@@ -2508,7 +2495,7 @@ class PerformancePage(QWidget):
         look = self._card(QGroupBox("Appearance"))
         grid = QGridLayout(look)
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(6)
+        grid.setVerticalSpacing(4)  # nine rows of controls: the page's tallest card
         styles = [o for o in core.HUD_OPTIONS if o[2] != "bool"]
         per_col = -(-len(styles) // 3)  # three columns of label and control
         for i, (key, label, kind, _d, lo, hi) in enumerate(styles):
@@ -2519,13 +2506,12 @@ class PerformancePage(QWidget):
             grid.setColumnStretch(c, 1)
         lay.addWidget(look)
 
-        rl = QHBoxLayout()
-        rl.addWidget(ui.set_role(QLabel("Changes show at once in a running game."), "muted"), 1)
         reset = QPushButton("Reset to defaults")
         reset.clicked.connect(self._reset_look)
-        rl.addWidget(reset)
-        lay.addLayout(rl)
-        lay.addStretch(1)
+        # No Save here: changes save themselves, so the note sits where Save would be.
+        note = ui.set_role(QLabel("Saved automatically, and shown at once in a running game."), "muted")
+        lay.addStretch(1)  # the button row stays at the bottom, as on the other pages
+        lay.addLayout(ui.action_bar((reset,), (note,)))
         self._load_look(self.preview.opts)
         return w
 
