@@ -2777,9 +2777,17 @@ class Window(QWidget):
         cl.addWidget(ui.set_role(QLabel("NOW RUNNING"), "eyebrow"))
         self.status_mode = QLabel()
         self.status_mode.setStyleSheet("font-weight: 600; font-size: 11.5pt;")
-        cl.addWidget(self.status_mode)
         self.status_source = ui.set_role(QLabel(), "muted")
-        cl.addWidget(self.status_source)
+        self.status_mode_icon, self.status_source_icon = QLabel(), QLabel()
+        for ic, text in ((self.status_mode_icon, self.status_mode),
+                         (self.status_source_icon, self.status_source)):
+            ic.setFixedSize(18, 18)
+            ic.setAlignment(Qt.AlignCenter)
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            row.addWidget(ic, 0, Qt.AlignVCenter)
+            row.addWidget(text, 1)
+            cl.addLayout(row)
         sl.addWidget(card)
 
         main = QVBoxLayout()
@@ -2807,6 +2815,7 @@ class Window(QWidget):
         tab_icons = {core.TUNING_LABELS[m]: m for m in core.TUNING_LABELS}
         tab_icons.update({"AC power": "plug", "On AC power": "plug", "Battery": "battery", "On battery": "battery"})
         ui.tab_icons(self, tab_icons)
+        self._tips = ui.TipPlacer(self)
         self._update_status()
 
     @staticmethod
@@ -2846,10 +2855,16 @@ class Window(QWidget):
         if not hasattr(self, "status_mode"):
             return  # the power page refreshes once before the sidebar exists
         try:
-            self.status_mode.setText(core.TUNING_LABELS.get(core.effective_mode(), "?"))
+            mode = core.effective_mode()
         except core.KbdLightError:
-            self.status_mode.setText("Unknown")
-        self.status_source.setText("On AC power" if core.on_ac_power() else "On battery")
+            mode = None
+        self.status_mode.setText(core.TUNING_LABELS.get(mode, "Unknown"))
+        if mode in core.TUNING_LABELS:
+            self.status_mode_icon.setPixmap(ui.icon_pixmap(mode, ui.ACCENT, 18))
+        self.status_mode_icon.setVisible(mode in core.TUNING_LABELS)
+        ac = core.on_ac_power()
+        self.status_source.setText("On AC power" if ac else "On battery")
+        self.status_source_icon.setPixmap(ui.icon_pixmap("plug" if ac else "battery", ui.MUTED, 16))
 
     def _open_tuning(self):
         self.tuning.show_current()

@@ -2,13 +2,15 @@
 
 Everything here is presentation only. The pages in kbdlight-gui keep all the logic.
 """
-from PySide6.QtCore import QByteArray, QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
+import os
+
+from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QObject, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QDoubleSpinBox, QProxyStyle, QSlider, QSpinBox, QStyle, QStyleFactory, QStyleOptionSpinBox, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QDoubleSpinBox, QProxyStyle, QSlider, QSpinBox, QStyle, QStyleFactory, QStyleOptionSpinBox, QToolTip, QAbstractButton, QCheckBox, QTabWidget, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 # Palette, matching the app icon.
@@ -596,6 +598,31 @@ def icon(name, color=TEXT_SOFT, size=18, checked_color=None):
     if checked_color:
         ic.addPixmap(icon_pixmap(name, checked_color, size), QIcon.Normal, QIcon.On)
     return ic
+
+
+class TipPlacer(QObject):
+    """Keeps tooltips beside the mouse on Wayland. Qt (6.12) places them there without
+    applying QT_SCALE_FACTOR, which this app sets to shrink its layout, so they opened
+    further off the further right the mouse was. This hands Qt the scaled point instead.
+    If a later Qt fixes it, tooltips open too far left: then delete this class."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.scale = float(os.environ.get("QT_SCALE_FACTOR") or 1)
+        if self.scale == 1 or not QApplication.platformName().startswith("wayland"):
+            return
+        for w in root.findChildren(QWidget):
+            # Buttons too: some get their tooltip later.
+            if w.toolTip() or isinstance(w, QAbstractButton):
+                w.installEventFilter(self)
+
+    def eventFilter(self, w, ev):
+        if ev.type() != QEvent.ToolTip or not w.toolTip():
+            return False
+        win = w.window()
+        at = QPointF(w.mapTo(win, ev.pos())) * self.scale
+        QToolTip.showText(win.mapToGlobal(at.toPoint()), w.toolTip(), w)
+        return True
 
 
 def page_header(title, subtitle):
