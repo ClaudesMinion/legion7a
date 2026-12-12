@@ -2215,7 +2215,6 @@ class HudPreview(QWidget):
         c_temp = max([rm.horizontalAdvance("88°C")] + [rm.horizontalAdvance(f"{r[2]:.0f}°C") for r in rows])
         c_mhz = max([rm.horizontalAdvance("8888MHz")] + [rm.horizontalAdvance(f"{r[3]:.0f}MHz") for r in rows])
 
-        big_top = pad_y + (rows_h - big_f) / 2  # power, FPS and the clock, centred
         soc, fps, ft = f"{st['soc']:.0f}w", f"{st['fps']:.0f} FPS", f"{st['ft']:.1f} ms"
         now = time.localtime()
         hhmm, ampm = time.strftime("%I:%M", now), time.strftime("%p", now).lower()
@@ -2226,8 +2225,10 @@ class HudPreview(QWidget):
         cols = {}
         # The clock: its own size, or the power text's (Auto), centred like power.
         cf, cm = font(o["legion_clock_font"]) if o.get("legion_clock_font", 0) else (bf, bm)
-        clock_top = pad_y + (rows_h - cf.pixelSize()) / 2
-        clock_base = clock_top + (cf.pixelSize() - cm.height()) / 2 + cm.ascent()
+        # Power, the clock and FPS are centred on their digits (cap height) on the
+        # rows' midline, as in the layer, so at equal sizes they line up.
+        mid = pad_y + rows_h / 2
+        clock_base = mid + cm.capHeight() / 2
         if on("legion_show_clock"):
             cols["clock"] = x
             x += cm.horizontalAdvance("88:88") + sm.horizontalAdvance("am") + power_gap
@@ -2253,7 +2254,6 @@ class HudPreview(QWidget):
         show_ft = on("legion_show_frametime")
         gap = 2 * s
         ft_cap = sm.capHeight()
-        mid = pad_y + rows_h / 2
         if o.get("legion_fps_font", 0):
             ff, fm = font(o["legion_fps_font"])
         else:
@@ -2305,7 +2305,9 @@ class HudPreview(QWidget):
             draw(rf, rm, 0, top, r_h, f"{temp:.0f}°C", right=cols["temp_r"])
             if clocks:
                 draw(rf, rm, 0, top, r_h, f"{mhz:.0f}MHz", right=cols["mhz_r"])
-        draw(bf, bm, cols["power"], big_top, big_f, soc)
+        p.setFont(bf)
+        p.setPen(text)
+        p.drawText(QPointF(cols["power"], mid + bm.capHeight() / 2), soc)  # digits centred, as FPS
         if "mem" in cols:
             nf, nm = font(o["legion_row_font"])
             for top, (name, v) in zip((pad_y, pad_y + row_h + row_gap), mem):
