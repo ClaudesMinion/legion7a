@@ -2399,7 +2399,32 @@ class PerformancePage(QWidget):
         self.games_list = ui.set_role(QLabel(), "empty")
         self.games_list.setTextFormat(Qt.RichText)
         self.games_list.setWordWrap(True)
-        self.game.layout().addWidget(self.games_list)
+        gl = self.game.layout()
+        gl.addWidget(self.games_list)
+        gl.addStretch(1)  # the frame limit sits at the bottom of the card
+        rule = QFrame()
+        rule.setProperty("role", "rule")
+        rule.setFixedHeight(1)
+        gl.addWidget(rule)
+        fl = QHBoxLayout()
+        fl.setContentsMargins(0, 2, 0, 0)
+        fl.addWidget(QLabel("Frame limit"))
+        fl.addStretch(1)
+        self.fps_limit = ui.StepSpinBox()
+        self.fps_limit.setRange(0, core.HUD_FPS_LIMIT_RANGE[1])
+        self.fps_limit.setSingleStep(5)
+        self.fps_limit.setSuffix(" fps")
+        self.fps_limit.setSpecialValueText("Off")  # shown at 0
+        self.fps_limit.setKeyboardTracking(False)  # typing 160 mustn't apply 1 and 16 on the way
+        self.fps_limit.setValue(core.load_hud_fps_limit())
+        self._fps_prev = self.fps_limit.value()
+        self.fps_limit.valueChanged.connect(self._set_fps_limit)
+        fl.addWidget(self.fps_limit)
+        gl.addLayout(fl)
+        note = ui.set_role(QLabel("Every game showing the HUD, generated frames included; applies at once. "
+                                  "160 suits VRR at 165 Hz."), "note")
+        note.setWordWrap(True)
+        gl.addWidget(note)
 
         overlay = self._card(MetricCard("overlay", "Game overlay", "The Legion HUD in Vulkan and Proton games"))
         ol = overlay.layout()
@@ -2422,26 +2447,6 @@ class PerformancePage(QWidget):
             note.setContentsMargins(57, 0, 0, 4)  # under the switch's text, as on the System page
             ol.addWidget(sw)
             ol.addWidget(note)
-        fl = QHBoxLayout()
-        fl.setContentsMargins(0, 4, 0, 0)
-        fl.addWidget(QLabel("Frame limit"))
-        self.fps_limit = ui.StepSpinBox()
-        self.fps_limit.setRange(0, core.HUD_FPS_LIMIT_RANGE[1])
-        self.fps_limit.setSingleStep(5)
-        self.fps_limit.setSuffix(" fps")
-        self.fps_limit.setSpecialValueText("Off")  # shown at 0
-        self.fps_limit.setKeyboardTracking(False)  # typing 160 mustn't apply 1 and 16 on the way
-        self.fps_limit.setValue(core.load_hud_fps_limit())
-        self._fps_prev = self.fps_limit.value()
-        self.fps_limit.valueChanged.connect(self._set_fps_limit)
-        fl.addWidget(self.fps_limit)
-        fl.addStretch(1)
-        ol.addLayout(fl)
-        note = ui.set_role(QLabel("In games showing the HUD; changes apply at once. Counts generated frames "
-                                  "too. With VRR, a few below the refresh rate (160 for 165 Hz) is smoothest."),
-                           "note")
-        note.setWordWrap(True)
-        ol.addWidget(note)
         self.hud_state = ui.set_role(QLabel(), "warning")
         self.hud_state.setTextFormat(Qt.RichText)
         self.hud_state.setWordWrap(True)
