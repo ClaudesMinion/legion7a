@@ -1,0 +1,48 @@
+From 7e057b29a9aa5ca90f627c8a6d5c475a1ada7132 Mon Sep 17 00:00:00 2001
+From: Dave Holland <ClaudesMinion@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:38:02 -0500
+Subject: [PATCH] Legion HUD: centre power and the clock on their digits, like
+ FPS
+
+Power and the clock were centred by their text line, FPS by its digits, so
+at equal sizes the power digits sat a few pixels below the FPS digits. All
+three now centre their digits on the rows' midline.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hud_legion.cpp | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index f33b59b..b33ab4f 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -192,17 +192,20 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    }
+ 
+    const bool show_ft = on(p.legion_show_frametime);
+-   const float big_top = pad_y + (rows_h - big_f) / 2;  // power
+-   // The clock: its own size, or the power text's (legion_clock_font=0), centred.
++   // Power, the clock and FPS are all centred on their digits, on the rows'
++   // midline, so at equal sizes their tops and bottoms line up.
++   const float mid = pad_y + rows_h / 2;
++   auto digits_centred = [&](float f) { return mid - d_h * f / 2 - d_top * f; };  // line top
++   const float big_top = digits_centred(big_f);  // power
++   // The clock: its own size, or the power text's (legion_clock_font=0).
+    const float clock_f = p.legion_clock_font > 0 ? p.legion_clock_font * s : big_f;
+-   const float clock_top = pad_y + (rows_h - clock_f) / 2;
++   const float clock_top = digits_centred(clock_f);
+    float fps_f = p.legion_fps_font * s;
+    if (fps_f <= 0) {  // auto: as large as fits, the frametime using the bottom padding
+       const float room = show_ft ? std::min(rows_h, rows_h + 2 * pad_y - 2 * (gap + d_h * small_f + s)) : rows_h;
+       fps_f = std::max(1.f, room / d_h);
+    }
+-   const float mid = pad_y + rows_h / 2;
+-   const float fps_y = mid - d_h * fps_f / 2 - d_top * fps_f;            // line top: digits centred
++   const float fps_y = digits_centred(fps_f);
+    const float ft_y = mid + d_h * fps_f / 2 + gap - d_top * small_f;     // digits just under FPS
+ 
+    char ram[16], vram[16];
+-- 
+2.56.1
+
