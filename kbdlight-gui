@@ -14,7 +14,7 @@ WINDOW_SIZE = (1000, 885)  # every page fits; the Monitor tab is the tallest
 UI_SCALE = WINDOW_SIZE[0] / 1180
 
 from PySide6.QtCore import (  # noqa: E402
-    QEvent, QPointF, QRectF, QObject, QProcess, QRegularExpression, QSocketNotifier, Qt, QTimer, SLOT, Slot,
+    QEvent, QPointF, QRectF, QObject, QProcess, QRegularExpression, QSize, QSocketNotifier, Qt, QTimer, SLOT, Slot,
 )
 from PySide6.QtDBus import QDBusConnection, QDBusMessage  # noqa: E402
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRegularExpressionValidator  # noqa: E402
@@ -2350,6 +2350,30 @@ class HudPreview(QWidget):
         p.drawPath(trace)
 
 
+class CurrentTabSized(QTabWidget):
+    """A tab widget as tall as the tab on show. QTabWidget keeps room for its
+    tallest tab, and a hidden tab's wrapped notes measure taller off screen, so
+    the Overlay settings tab scrolled by 25 px for the Monitor tab's sake."""
+
+    def _fit(self, hint, page_hint):
+        cur = self.currentWidget()
+        pages = [self.widget(i) for i in range(self.count())]
+        if cur is None or not pages:
+            return hint
+        chrome = hint.height() - max(page_hint(p).height() for p in pages)  # tab bar and frame
+        return QSize(hint.width(), chrome + page_hint(cur).height())
+
+    def sizeHint(self):
+        return self._fit(super().sizeHint(), lambda p: p.sizeHint())
+
+    def minimumSizeHint(self):
+        return self._fit(super().minimumSizeHint(), lambda p: p.minimumSizeHint())
+
+    def __init__(self):
+        super().__init__()
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+
 class PerformancePage(QWidget):
     """Live hardware readings with the Legion HUD's two switches below them, and
     the HUD's look on a second tab. Readings update once a second, only while
@@ -2368,7 +2392,7 @@ class PerformancePage(QWidget):
         self._save_timer = QTimer(self, singleShot=True, interval=300)
         self._save_timer.timeout.connect(self._save_look)
 
-        self.tabs = QTabWidget()
+        self.tabs = CurrentTabSized()
         self.tabs.addTab(self._monitor_tab(), ui.icon("monitor", ui.TEXT_SOFT, 16), "Monitor")
         self.tabs.addTab(self._settings_tab(), ui.icon("tuning", ui.TEXT_SOFT, 16), "Overlay settings")
         layout = QVBoxLayout(self)
