@@ -2422,6 +2422,26 @@ class PerformancePage(QWidget):
             note.setContentsMargins(57, 0, 0, 4)  # under the switch's text, as on the System page
             ol.addWidget(sw)
             ol.addWidget(note)
+        fl = QHBoxLayout()
+        fl.setContentsMargins(0, 4, 0, 0)
+        fl.addWidget(QLabel("Frame limit"))
+        self.fps_limit = ui.StepSpinBox()
+        self.fps_limit.setRange(0, core.HUD_FPS_LIMIT_RANGE[1])
+        self.fps_limit.setSingleStep(5)
+        self.fps_limit.setSuffix(" fps")
+        self.fps_limit.setSpecialValueText("Off")  # shown at 0
+        self.fps_limit.setKeyboardTracking(False)  # typing 160 mustn't apply 1 and 16 on the way
+        self.fps_limit.setValue(core.load_hud_fps_limit())
+        self._fps_prev = self.fps_limit.value()
+        self.fps_limit.valueChanged.connect(self._set_fps_limit)
+        fl.addWidget(self.fps_limit)
+        fl.addStretch(1)
+        ol.addLayout(fl)
+        note = ui.set_role(QLabel("In games showing the HUD; changes apply at once. Counts generated frames "
+                                  "too. With VRR, a few below the refresh rate (160 for 165 Hz) is smoothest."),
+                           "note")
+        note.setWordWrap(True)
+        ol.addWidget(note)
         self.hud_state = ui.set_role(QLabel(), "warning")
         self.hud_state.setTextFormat(Qt.RichText)
         self.hud_state.setWordWrap(True)
@@ -2446,6 +2466,16 @@ class PerformancePage(QWidget):
     def _set_enabled(self, on):
         core.set_hud_enabled(on)
         self._update_hud_state()
+
+    def _set_fps_limit(self, fps):
+        low = core.HUD_FPS_LIMIT_RANGE[0]
+        if 0 < fps < low:  # no caps below 20: stepping down from 20 goes to Off, up from Off to 20
+            fps = 0 if fps < self._fps_prev else low
+            self.fps_limit.blockSignals(True)
+            self.fps_limit.setValue(fps)
+            self.fps_limit.blockSignals(False)
+        self._fps_prev = fps
+        core.save_hud_fps_limit(fps)
 
     def _set_all_games(self, on):
         _all, names = core.load_hud_games()

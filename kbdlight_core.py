@@ -2484,6 +2484,40 @@ def save_hud(values: dict):
     _write_atomic(HUD_CONF, "\n".join(lines + kept) + "\n")
 
 
+# Frame limiter: MangoHud's own fps_limit, read from hud.conf by the layer (a
+# running game picks up a change at once). The layer sits below frame generation,
+# so the cap counts generated frames too: it limits what reaches the screen.
+HUD_FPS_LIMIT_RANGE = (20, 500)
+
+
+def load_hud_fps_limit() -> int:
+    """The HUD's frame limit in fps; 0 = off."""
+    try:
+        for line in HUD_CONF.read_text().splitlines():
+            k, _, v = line.partition("=")
+            if k.strip() == "fps_limit":
+                first = v.split(",")[0].strip()
+                return max(0, int(round(float(first)))) if first else 0
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def save_hud_fps_limit(fps: int):
+    """Set the HUD's frame limit (0 = off), leaving the rest of hud.conf alone."""
+    fps = int(fps)
+    if fps > 0:
+        fps = max(HUD_FPS_LIMIT_RANGE[0], min(HUD_FPS_LIMIT_RANGE[1], fps))
+    try:
+        lines = HUD_CONF.read_text().splitlines()
+    except OSError:
+        lines = ["# Legion HUD look, written by the Legion 7a app"]
+    lines = [ln for ln in lines if ln.partition("=")[0].strip() not in ("fps_limit", "fps_limit_method")]
+    if fps > 0:
+        lines.append(f"fps_limit={fps}")
+    _write_atomic(HUD_CONF, "\n".join(lines) + "\n")
+
+
 def load_hud_games():
     """(all_games, [program names]) from hud-games.conf."""
     all_games, names = False, []

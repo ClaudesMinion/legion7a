@@ -222,6 +222,12 @@ games in their Steam launch options:
 - `legion-hud %command%` runs the game with the HUD whatever the switches say,
   and is the way to get it in native OpenGL games.
 
+**Frame limit** (same card) caps the frame rate in every game showing the HUD,
+and a running game picks up a change at once. The HUD sits below frame
+generation, so the cap counts generated frames too. With VRR, set it a few fps
+under the refresh rate (160 on the 165 Hz panel). It's written to `hud.conf` as
+`fps_limit`, and "Reset to defaults" on the HUD settings tab leaves it alone.
+
 ## Updating
 
 - **Arch package:** run `makepkg -si` again in `packaging/arch`.
