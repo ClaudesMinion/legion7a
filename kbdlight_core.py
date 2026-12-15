@@ -2389,6 +2389,7 @@ LSFG_CONF = _XDG_CONFIG / "lsfg-vk" / "conf.toml"
 HUD_OPTIONS = (
     # What it shows, left to right ("bool": 1 on, 0 off).
     ("legion_show_clock", "Clock", "bool", 0, None, None),
+    ("legion_show_api", "Graphics API", "bool", 0, None, None),  # under the clock
     ("legion_show_cpu", "CPU", "bool", 1, None, None),
     ("legion_show_gpu", "GPU", "bool", 1, None, None),
     ("legion_show_clocks", "CPU/GPU clocks", "bool", 0, None, None),

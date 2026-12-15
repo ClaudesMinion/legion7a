@@ -2154,11 +2154,13 @@ class HudPreview(QWidget):
     """The Legion HUD drawn as the layer draws it (hud/src/src/hud_legion.cpp),
     over a dark backdrop, with live values."""
 
+    API_SIZE = 0.75  # the graphics API's text size under the clock, as a share of the clock's
+
     def __init__(self):
         super().__init__()
         self.opts = core.load_hud()
         self.stats = {"cpu": 42, "gpu": 87, "cpu_t": 71, "gpu_t": 64, "soc": 49, "fps": 60, "ft": 16.7,
-                      "cpu_mhz": 4850, "gpu_mhz": 2600, "cpu_w": 23, "gpu_w": 18, "ram": 9.4, "vram": 3.1}
+                      "cpu_mhz": 4850, "gpu_mhz": 2600, "cpu_w": 23, "gpu_w": 18, "api": "DX12", "ram": 9.4, "vram": 3.1}
         self.setMinimumHeight(140)
 
     def _col(self, key_color, key_alpha):
@@ -2226,14 +2228,34 @@ class HudPreview(QWidget):
         x = pad_x
         cols = {}
         # The clock: its own size, or the power text's (Auto), centred like power.
-        cf, cm = font(o["legion_clock_font"]) if o.get("legion_clock_font", 0) else (bf, bm)
+        # With the graphics API shown the two are stacked, centred on each other, from the
+        # top of the CPU row's digits to the bottom of the GPU row's, the API at
+        # API_SIZE of the clock's size. The API alone is drawn at the power size.
+        show_clock, show_api = on("legion_show_clock"), on("legion_show_api")
+        stacked = show_clock and show_api
+        nf, nm = font(o["legion_row_font"])
+        cap = font(100 / s)[1].capHeight() / 100  # per pixel of font size
+        stack_h, stack_gap = row_h + row_gap + cap * row_f, 3 * s
+        if stacked:
+            room = max(2.0, stack_h - stack_gap) / cap / s
+            cf, cm = font(room / (1 + self.API_SIZE))
+            af, am = font(room * self.API_SIZE / (1 + self.API_SIZE))
+        else:
+            cf, cm = font(o["legion_clock_font"]) if o.get("legion_clock_font", 0) else (bf, bm)
+            af, am = bf, bm
+        tf, tm = (cf, cm) if cf.pixelSize() < small_f else (sf, sm)  # am/pm, never larger than the time
+        api = st["api"]
         # Power, the clock and FPS are centred on their digits (cap height) on the
         # rows' midline, as in the layer, so at equal sizes they line up.
         mid = pad_y + rows_h / 2
-        clock_base = mid + cm.capHeight() / 2
-        if on("legion_show_clock"):
-            cols["clock"] = x
-            x += cm.horizontalAdvance("88:88") + sm.horizontalAdvance("am") + power_gap
+        clock_base = mid - stack_h / 2 + cm.capHeight() if stacked else mid + cm.capHeight() / 2
+        api_base = mid + (stack_h if stacked else am.capHeight()) / 2
+        if show_clock or show_api:
+            w_clock = cm.horizontalAdvance("88:88") + tm.horizontalAdvance("am") if show_clock else 0
+            w_api = am.horizontalAdvance(api) if show_api else 0
+            w = max(w_clock, w_api)
+            cols["clock"], cols["api"] = x + (w - w_clock) / 2, x + (w - w_api) / 2
+            x += w + power_gap
         if rows:
             cols["label"] = x
             cols["bar"] = x + c_label + col_gap
@@ -2292,12 +2314,16 @@ class HudPreview(QWidget):
             w = m.horizontalAdvance(t)
             p.drawText(QRectF(right - w if right is not None else x, y, w + 2, h), Qt.AlignLeft | Qt.AlignVCenter, t)
 
-        if "clock" in cols:  # am/pm small, on the time's baseline
+        if show_clock:  # am/pm small, on the time's baseline
             p.setPen(text)
             p.setFont(cf)
             p.drawText(QPointF(cols["clock"], clock_base), hhmm)
-            p.setFont(sf)
+            p.setFont(tf)
             p.drawText(QPointF(cols["clock"] + cm.horizontalAdvance(hhmm), clock_base), ampm)
+        if show_api:
+            p.setPen(text)
+            p.setFont(af)
+            p.drawText(QPointF(cols["api"], api_base), api)
         for top, (label, load, temp, mhz, part_w, _k) in zip(r_tops, rows):
             draw(rf, rm, cols["label"], top, r_h, label)
             by = top + (r_h - r_bar_h) / 2
@@ -2318,7 +2344,6 @@ class HudPreview(QWidget):
             p.setPen(text)
             p.drawText(QPointF(cols["power"], mid + bm.capHeight() / 2), soc)  # digits centred, as FPS
         if "mem" in cols:
-            nf, nm = font(o["legion_row_font"])
             for top, (name, v) in zip((pad_y, pad_y + row_h + row_gap), mem):
                 draw(nf, nm, cols["mem"], top, row_h, name)
                 draw(nf, nm, 0, top, row_h, f"{v:.1f}G", right=cols["mem_r"])
@@ -2546,7 +2571,7 @@ class PerformancePage(QWidget):
         self.preview.setFixedHeight(88)  # a strip is enough to see the HUD; the height goes to the controls
         lay.addWidget(self.preview)
 
-        self.look_widgets = {}
+        self.look_widgets, self.look_labels = {}, {}
         shown = self._card(QGroupBox("Show"))
         sl = QGridLayout(shown)
         sl.setHorizontalSpacing(18)
@@ -2569,7 +2594,8 @@ class PerformancePage(QWidget):
         per_col = -(-len(styles) // 3)  # three columns of label and control
         for i, (key, label, kind, _d, lo, hi) in enumerate(styles):
             r, c = i % per_col, (i // per_col) * 2
-            grid.addWidget(QLabel(label), r, c)
+            self.look_labels[key] = QLabel(label)
+            grid.addWidget(self.look_labels[key], r, c)
             grid.addWidget(self._look_widget(key, kind, lo, hi), r, c + 1)
         for c in (1, 3, 5):
             grid.setColumnStretch(c, 1)
@@ -2651,6 +2677,15 @@ class PerformancePage(QWidget):
                 wdg.setValue(opts[key])
                 wdg.blockSignals(False)
 
+        self._sync_clock_size()
+
+    def _sync_clock_size(self):
+        """The clock's own size does nothing while the graphics API shares its column."""
+        own = not self.look_widgets["legion_show_api"][1].isChecked()
+        for w in (self.look_labels["legion_clock_font"], self.look_widgets["legion_clock_font"][1]):
+            w.setEnabled(own)
+            w.setToolTip("" if own else "With Graphics API on, the two are sized to fit the height of the CPU and GPU rows.")
+
     def _look_values(self):
         out = {}
         for key, (kind, wdg) in self.look_widgets.items():
@@ -2665,6 +2700,7 @@ class PerformancePage(QWidget):
         return out
 
     def _look_changed(self, *_):
+        self._sync_clock_size()
         self.preview.opts = self._look_values()
         self.preview.update()
         self._save_timer.start()  # write once the user pauses

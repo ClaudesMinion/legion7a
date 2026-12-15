@@ -1,0 +1,158 @@
+From a3aedbddba2e6664ff76bace127293e014c5c7b7 Mon Sep 17 00:00:00 2001
+From: ClaudesMinion <ClaudesMinion@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:05:48 -0500
+Subject: [PATCH] Legion HUD: graphics API under the clock
+
+legion_show_api shows the API the game uses (DX12, DX11, DX9, Vulkan, OpenGL), centred under the clock at 3/4 of its size; the two are sized to fit the CPU and GPU rows' height.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hud_legion.cpp     | 56 +++++++++++++++++++++++++++++++++---------
+ src/overlay_params.cpp |  2 ++
+ src/overlay_params.h   |  2 ++
+ 3 files changed, 49 insertions(+), 11 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index bca5316..c6160d1 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -1,11 +1,12 @@
+ // Legion HUD layout: the one design this overlay draws. Left to right:
+ //
+ //   01:50pm  CPU [###42%   ]  71°C 4850MHz 23w  49w  RAM  9.4G   60 FPS
+-//            GPU [######87%]  64°C 2600MHz 18w       VRAM 3.1G      16.7 ms
++//   DX12     GPU [######87%]  64°C 2600MHz 18w       VRAM 3.1G      16.7 ms
+ //   ~~~~~~~~~~~~~~~~~~~~ frametime graph ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ //
+-// The clock, the CPU and GPU rows, their clocks and watts, total power, memory, the frametime and the
+-// graph are each switched by a legion_show_* option. One row alone is drawn at
++// The clock, the graphics API, the CPU and GPU rows, their clocks and watts, total power, memory, the frametime and the
++// graph are each switched by a legion_show_* option. With the API under it the
++// clock is sized to fit the rows' height, not by its own option. One row alone is drawn at
+ // the power/clock size, centred in the two rows' height. The FPS number is
+ // centred on its digits; on auto (legion_fps_font=0) it is as large as fits,
+ // with the frametime under it in the bottom padding. Every size, colour and
+@@ -158,6 +159,22 @@ static void digit_box(ImFont* font, float& top, float& height)
+    height = g ? (g->Y1 - g->Y0) * k : 0.7f;
+ }
+ 
++// The API the game itself uses, not the Vulkan its translation layer makes of it.
++// DXVK puts its client in applicationVersion: 1 for its D3D8/9 side, 0 for D3D10/11.
++static const char* api_name(const swapchain_stats& data)
++{
++   switch (data.engine) {
++      case VKD3D:    return "DX12";
++      case DXVK:     return data.applicationVersion == 1 ? "DX9" : "DX11";
++      case OPENGL:
++      case ZINK:
++      case TOGL:     return "OpenGL";
++      case WINED3D:
++      case DAMAVAND: return "WineD3D";
++      default:       return "Vulkan";
++   }
++}
++
+ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& window_size)
+ {
+    ImFont* font = ImGui::GetFont();
+@@ -240,8 +257,19 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    auto digits_centred = [&](float f) { return mid - d_h * f / 2 - d_top * f; };  // line top
+    const float big_top = digits_centred(big_f);  // power
+    // The clock: its own size, or the power text's (legion_clock_font=0).
+-   const float clock_f = p.legion_clock_font > 0 ? p.legion_clock_font * s : big_f;
+-   const float clock_top = digits_centred(clock_f);
++   // With the API shown the two are stacked, centred on each other, from the top of
++   // the CPU row's digits to the bottom of the GPU row's, the API at 3/4 of the
++   // clock's size. The API alone is drawn at the power size, like one row alone.
++   const bool show_clock = on(p.legion_show_clock), show_api = on(p.legion_show_api);
++   const bool stacked = show_clock && show_api;
++   const float stack_h = row_h + row_gap + d_h * row_f, api_size = 0.75f;
++   const float stack_f = std::max(1.f, (stack_h - 3 * s) / d_h / (1 + api_size));
++   const float clock_f = stacked ? stack_f : p.legion_clock_font > 0 ? p.legion_clock_font * s : big_f;
++   const float clock_top = stacked ? mid - stack_h / 2 - d_top * clock_f : digits_centred(clock_f);
++   const float ampm_f = std::min(small_f, clock_f);
++   const char* api = api_name(data);
++   const float api_f = stacked ? stack_f * api_size : big_f;
++   const float api_top = stacked ? mid + stack_h / 2 - (d_top + d_h) * api_f : digits_centred(api_f);
+    float fps_f = p.legion_fps_font * s;
+    if (fps_f <= 0) {  // auto: as large as fits, the frametime using the bottom padding
+       const float room = show_ft ? std::min(rows_h, rows_h + 2 * pad_y - 2 * (gap + d_h * small_f + s)) : rows_h;
+@@ -255,10 +283,14 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    snprintf(vram, sizeof vram, "%.1fG", d.gpu_vram_used);
+ 
+    // x positions, left to right, from the box's left edge.
+-   float x = pad_x, x_clock = 0, x_label = 0, x_bar = 0, x_temp_r = 0, x_mhz_r = 0, x_watts_r = 0, x_mem = 0, x_mem_r = 0;
+-   if (on(p.legion_show_clock)) {
+-      x_clock = x;
+-      x += text_w(font, clock_f, "88:88") + text_w(font, small_f, "am") + power_gap;
++   float x = pad_x, x_clock = 0, x_api = 0, x_label = 0, x_bar = 0, x_temp_r = 0, x_mhz_r = 0, x_watts_r = 0, x_mem = 0, x_mem_r = 0;
++   if (show_clock || show_api) {
++      const float w_clock = show_clock ? text_w(font, clock_f, "88:88") + text_w(font, ampm_f, "am") : 0.f;
++      const float w_api = show_api ? text_w(font, api_f, api) : 0.f;
++      const float w = std::max(w_clock, w_api);
++      x_clock = x + (w - w_clock) / 2;
++      x_api = x + (w - w_api) / 2;
++      x += w + power_gap;
+    }
+    if (n) {
+       x_label = x;
+@@ -308,12 +340,14 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+ 
+    dl->AddRectFilled(o, ImVec2(o.x + box_w, o.y + box_h), legion_col(p.legion_bg_color, p.legion_bg_alpha), p.legion_radius * s);
+ 
+-   if (on(p.legion_show_clock)) {
++   if (show_clock) {
+       put(clock_f, x_clock, clock_top, hhmm);
+       // am/pm small, on the time's baseline
+       const float base = clock_top + font->Ascent * clock_f / font->FontSize;
+-      put(small_f, x_clock + text_w(font, clock_f, hhmm), base - font->Ascent * small_f / font->FontSize, ampm);
++      put(ampm_f, x_clock + text_w(font, clock_f, hhmm), base - font->Ascent * ampm_f / font->FontSize, ampm);
+    }
++   if (show_api)
++      put(api_f, x_api, api_top, api);
+    for (int i = 0; i < n; i++) {
+       const Row& r = rows[i];
+       const float top = r_tops[i], ty = top + (r_h - rf) / 2, by = top + (r_h - r_bar_h) / 2;
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index 6e94827..0e68b19 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -600,6 +600,7 @@ parse_ftrace(const char *str) {
+ #define parse_legion_text_color(s) parse_color(s)
+ #define parse_legion_bar_color(s) parse_color(s)
+ #define parse_legion_show_clock(s) parse_float(s)
++#define parse_legion_show_api(s) parse_float(s)
+ #define parse_legion_show_cpu(s) parse_float(s)
+ #define parse_legion_show_gpu(s) parse_float(s)
+ #define parse_legion_show_clocks(s) parse_float(s)
+@@ -982,6 +983,7 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_text_color = 0xffffff;
+    params->legion_bar_color = 0xff5800;
+    params->legion_show_clock = 0;
++   params->legion_show_api = 0;
+    params->legion_show_cpu = 1;
+    params->legion_show_gpu = 1;
+    params->legion_show_clocks = 0;
+diff --git a/src/overlay_params.h b/src/overlay_params.h
+index d77f1bc..901d503 100644
+--- a/src/overlay_params.h
++++ b/src/overlay_params.h
+@@ -231,6 +231,7 @@ struct Tracepoint;
+    OVERLAY_PARAM_CUSTOM(legion_text_color)          \
+    OVERLAY_PARAM_CUSTOM(legion_bar_color)           \
+    OVERLAY_PARAM_CUSTOM(legion_show_clock)\
++   OVERLAY_PARAM_CUSTOM(legion_show_api)\
+    OVERLAY_PARAM_CUSTOM(legion_show_cpu)\
+    OVERLAY_PARAM_CUSTOM(legion_show_gpu)\
+    OVERLAY_PARAM_CUSTOM(legion_show_clocks)\
+@@ -356,6 +357,7 @@ struct overlay_params {
+    unsigned legion_bar_color;
+    // What it shows (1 on, 0 off), the FPS size (0: auto) and the frametime graph.
+    float legion_show_clock;
++   float legion_show_api;  // graphics API, under the clock
+    float legion_show_cpu;
+    float legion_show_gpu;
+    float legion_show_clocks;
+-- 
+2.56.1
+
