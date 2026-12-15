@@ -12,7 +12,7 @@
 pkgbase=legion7a-hud
 pkgname=('legion7a-hud' 'lib32-legion7a-hud')
 _mangover=0.8.4
-pkgver=0.8.4.6
+pkgver=0.8.4.7
 pkgrel=1
 pkgdesc="Legion 7a in-game HUD: CPU/GPU load and temperature, SoC power, FPS (MangoHud-based Vulkan layer)"
 arch=('x86_64')
@@ -44,7 +44,9 @@ source=("mangohud::git+https://github.com/flightlessmango/MangoHud.git#tag=v$_ma
         "0013-Legion-HUD-refuse-to-load-into-non-games-Global-Enab.patch"
         "0014-Legion-HUD-clock-CPU-GPU-switches-clocks-memory-auto.patch"
         "0015-Legion-HUD-the-clock-gets-its-own-size-legion_clock_.patch"
-        "0016-Legion-HUD-centre-power-and-the-clock-on-their-digit.patch")
+        "0016-Legion-HUD-centre-power-and-the-clock-on-their-digit.patch"
+        "0017-Legion-HUD-don-t-crash-when-settings-change-in-a-run.patch"
+        "0018-Legion-HUD-CPU-and-GPU-watts-and-a-total-power-switc.patch")
 sha256sums=('128af27b2098d15fa17fa01671c88c73bfd03d2d6dfc804e69902f0df82aa657'
             'c5fbc5dcab1d46064001c3b84d7a88812985cde7e0e9ced03f5677bec1ba502a'
             '1586508029a7d0670dfcb2d97575dcdc242d3868a259742b69f100801ab4e16b'
@@ -68,7 +70,9 @@ sha256sums=('128af27b2098d15fa17fa01671c88c73bfd03d2d6dfc804e69902f0df82aa657'
             '40381afa24e3885bd041df2f656c5413c9a43f9f1cc3b6d5e5df9d4b7353a2f1'
             '1cfdd21c1565ccd57dc844135176fd1bba9192b480a49f0fff6a78e4e21c741f'
             '93049357158510091ea46e0377e7c4bd4efeec521324182e20a3c58d8c6a8098'
-            '8440737d62248791f7739c78382f10e4b8453bc12bb66cc39c514509f373192e')
+            '8440737d62248791f7739c78382f10e4b8453bc12bb66cc39c514509f373192e'
+            '1719b96550e3d91f681fff31719843fa1ef9eee40997850e65ff61e662b9b0e5'
+            '0906f9629598f5efe0f8ceeb276871f44bd60c9bc9d09714d45cde6a28aaace5')
 
 _options=(-Dwith_xnvctrl=disabled -Dwith_nvml=disabled -Dtests=disabled -Dmangoplot=disabled
           -Dinclude_doc=false -Dmangoapp=false -Dmangohudctl=false)

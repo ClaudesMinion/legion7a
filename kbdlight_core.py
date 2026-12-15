@@ -2392,6 +2392,8 @@ HUD_OPTIONS = (
     ("legion_show_cpu", "CPU", "bool", 1, None, None),
     ("legion_show_gpu", "GPU", "bool", 1, None, None),
     ("legion_show_clocks", "CPU/GPU clocks", "bool", 0, None, None),
+    ("legion_show_watts", "CPU/GPU watts", "bool", 0, None, None),
+    ("legion_show_power", "Total power", "bool", 1, None, None),
     ("legion_show_memory", "Memory", "bool", 0, None, None),
     ("legion_show_frametime", "Frametime", "bool", 1, None, None),
     ("legion_show_graph", "Frametime graph", "bool", 0, None, None),  # along the bottom

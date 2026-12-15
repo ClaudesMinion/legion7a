@@ -1,0 +1,217 @@
+From 6a71c9192a2f9fa192c41544a0ab37c7864173e4 Mon Sep 17 00:00:00 2001
+From: ClaudesMinion <ClaudesMinion@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 11:49:04 -0500
+Subject: [PATCH 18/18] Legion HUD: CPU and GPU watts, and a total power switch
+
+legion_show_watts adds the CPU cores' and the GPU's own power to their rows (amdgpu gpu_metrics v3). legion_show_power=0 hides the total.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hud_legion.cpp     | 68 ++++++++++++++++++++++++++++++++++++------
+ src/overlay_params.cpp |  4 +++
+ src/overlay_params.h   |  4 +++
+ 3 files changed, 67 insertions(+), 9 deletions(-)
+
+diff --git a/src/hud_legion.cpp b/src/hud_legion.cpp
+index b33ab4f..bca5316 100644
+--- a/src/hud_legion.cpp
++++ b/src/hud_legion.cpp
+@@ -1,10 +1,10 @@
+ // Legion HUD layout: the one design this overlay draws. Left to right:
+ //
+-//   01:50pm  CPU [###42%   ]  71°C 4850MHz  49w  RAM  9.4G   60 FPS
+-//            GPU [######87%]  64°C 2600MHz       VRAM 3.1G      16.7 ms
++//   01:50pm  CPU [###42%   ]  71°C 4850MHz 23w  49w  RAM  9.4G   60 FPS
++//            GPU [######87%]  64°C 2600MHz 18w       VRAM 3.1G      16.7 ms
+ //   ~~~~~~~~~~~~~~~~~~~~ frametime graph ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ //
+-// The clock, the CPU and GPU rows, their clocks, memory, the frametime and the
++// The clock, the CPU and GPU rows, their clocks and watts, total power, memory, the frametime and the
+ // graph are each switched by a legion_show_* option. One row alone is drawn at
+ // the power/clock size, centred in the two rows' height. The FPS number is
+ // centred on its digits; on auto (legion_fps_font=0) it is as large as fits,
+@@ -28,6 +28,7 @@
+ #include "overlay.h"
+ #include "overlay_params.h"
+ #include "logging.h"
++#include "amdgpu.h"
+ #include <spdlog/spdlog.h>
+ 
+ static ImU32 legion_col(unsigned rgb, float alpha)
+@@ -76,8 +77,39 @@ static bool read_amdgpu_power(float& watts)
+    return true;
+ }
+ 
++// CPU cores and GPU power from amdgpu's gpu_metrics (v3, Strix Halo), read on the
++// sensor thread while legion_show_watts is on. They add up to less than the SoC
++// power: memory, the fabric and the rest of the chip are only in that.
++static std::atomic<float> legion_cpu_power{-1.f}, legion_gpu_power{-1.f};  // < 0: unknown
++
++static void legion_update_part_power()
++{
++   static std::string path;
++   static bool looked = false;
++   auto read = [](const std::string& file, gpu_metrics_v3_0& m) {
++      std::ifstream f(file, std::ios::binary);
++      return f.read(reinterpret_cast<char*>(&m), sizeof m) && m.common_header.format_revision == 3;
++   };
++   gpu_metrics_v3_0 m{};
++   if (!looked) {
++      looked = true;
++      glob_t g{};
++      if (glob("/sys/class/drm/card*/device/gpu_metrics", 0, nullptr, &g) == 0)
++         for (size_t i = 0; i < g.gl_pathc && path.empty(); i++)
++            if (read(g.gl_pathv[i], m))
++               path = g.gl_pathv[i];
++      globfree(&g);
++   }
++   const bool ok = !path.empty() && read(path, m);
++   auto watts = [&](uint32_t mw) { return ok && mw != UINT32_MAX ? mw / 1000.f : -1.f; };
++   legion_cpu_power.store(watts(m.average_all_core_power), std::memory_order_relaxed);
++   legion_gpu_power.store(watts(m.average_gfx_power), std::memory_order_relaxed);
++}
++
+ void legion_update_soc_power()
+ {
++   if (get_params()->legion_show_watts > 0.5f)
++      legion_update_part_power();
+    float w = 0;
+    const char* from = read_pm_table_ppt(w) ? "pm_table PPT" : read_amdgpu_power(w) ? "amdgpu power1_input" : nullptr;
+    if (!from)
+@@ -157,7 +189,13 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    }
+ 
+    // CPU and GPU rows; one alone is drawn at the power/clock size, centred.
+-   struct Row { const char* label; int load; char pct[8], temp[12], mhz[16]; };
++   struct Row { const char* label; int load; char pct[8], temp[12], mhz[16], watts[12]; };
++   auto put_watts = [](Row& r, float w) {
++      if (w >= 0)
++         snprintf(r.watts, sizeof r.watts, "%.0fw", w);
++      else
++         snprintf(r.watts, sizeof r.watts, "-");
++   };
+    Row rows[2];
+    int n = 0;
+    if (on(p.legion_show_cpu)) {
+@@ -166,6 +204,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+       r.load = std::clamp(int(d.cpu_load + 0.5f), 0, 100);
+       snprintf(r.temp, sizeof r.temp, "%d\xc2\xb0" "C", d.cpu_temp);
+       snprintf(r.mhz, sizeof r.mhz, "%dMHz", d.cpu_mhz);
++      put_watts(r, legion_cpu_power.load(std::memory_order_relaxed));
+    }
+    if (on(p.legion_show_gpu)) {
+       Row& r = rows[n++];
+@@ -173,6 +212,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+       r.load = std::clamp(d.gpu_load, 0, 100);
+       snprintf(r.temp, sizeof r.temp, "%d\xc2\xb0" "C", d.gpu_temp);
+       snprintf(r.mhz, sizeof r.mhz, "%dMHz", d.gpu_core_clock);
++      put_watts(r, legion_gpu_power.load(std::memory_order_relaxed));
+    }
+    for (int i = 0; i < n; i++)
+       snprintf(rows[i].pct, sizeof rows[i].pct, "%d%%", rows[i].load);
+@@ -180,15 +220,17 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    const float rf = row_f * k, r_bar_w = bar_w * k, r_bar_h = bar_h * k;
+    const float r_h = std::max(r_bar_h, rf);
+    const float r_tops[2] = {n == 1 ? pad_y + (rows_h - r_h) / 2 : pad_y, pad_y + row_h + row_gap};
+-   const bool clocks = on(p.legion_show_clocks);
++   const bool clocks = on(p.legion_show_clocks), watts = on(p.legion_show_watts);
+ 
+    // Column widths: the wider of a typical value and the current one, so the
+    // box only grows when a value really needs the room and never jitters.
+-   float c_label = 0, c_temp = text_w(font, rf, "88\xc2\xb0" "C"), c_mhz = text_w(font, rf, "8888MHz");
++   float c_label = 0, c_temp = text_w(font, rf, "88\xc2\xb0" "C"), c_mhz = text_w(font, rf, "8888MHz"),
++         c_watts = text_w(font, rf, "88w");
+    for (int i = 0; i < n; i++) {
+       c_label = std::max(c_label, text_w(font, rf, rows[i].label));
+       c_temp = std::max(c_temp, text_w(font, rf, rows[i].temp));
+       c_mhz = std::max(c_mhz, text_w(font, rf, rows[i].mhz));
++      c_watts = std::max(c_watts, text_w(font, rf, rows[i].watts));
+    }
+ 
+    const bool show_ft = on(p.legion_show_frametime);
+@@ -213,7 +255,7 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+    snprintf(vram, sizeof vram, "%.1fG", d.gpu_vram_used);
+ 
+    // x positions, left to right, from the box's left edge.
+-   float x = pad_x, x_clock = 0, x_label = 0, x_bar = 0, x_temp_r = 0, x_mhz_r = 0, x_mem = 0, x_mem_r = 0;
++   float x = pad_x, x_clock = 0, x_label = 0, x_bar = 0, x_temp_r = 0, x_mhz_r = 0, x_watts_r = 0, x_mem = 0, x_mem_r = 0;
+    if (on(p.legion_show_clock)) {
+       x_clock = x;
+       x += text_w(font, clock_f, "88:88") + text_w(font, small_f, "am") + power_gap;
+@@ -227,10 +269,15 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+          x_mhz_r = x + col_gap + c_mhz;
+          x = x_mhz_r;
+       }
++      if (watts) {
++         x_watts_r = x + col_gap + c_watts;
++         x = x_watts_r;
++      }
+       x += power_gap;
+    }
+    const float x_power = x;
+-   x += std::max(text_w(font, big_f, "88w"), text_w(font, big_f, soc)) + col_gap;
++   if (on(p.legion_show_power))
++      x += std::max(text_w(font, big_f, "88w"), text_w(font, big_f, soc)) + col_gap;
+    if (on(p.legion_show_memory)) {
+       const float c_ml = std::max(text_w(font, row_f, "RAM"), text_w(font, row_f, "VRAM"));
+       const float c_mv = std::max({text_w(font, row_f, "88.8G"), text_w(font, row_f, ram), text_w(font, row_f, vram)});
+@@ -278,8 +325,11 @@ void render_legion_hud(swapchain_stats& data, const overlay_params& p, ImVec2& w
+       put_r(rf, x_temp_r, ty, r.temp);
+       if (clocks)
+          put_r(rf, x_mhz_r, ty, r.mhz);
++      if (watts)
++         put_r(rf, x_watts_r, ty, r.watts);
+    }
+-   put(big_f, x_power, big_top, soc);
++   if (on(p.legion_show_power))
++      put(big_f, x_power, big_top, soc);
+    if (on(p.legion_show_memory)) {
+       const float t0 = pad_y + (row_h - row_f) / 2, t1 = t0 + row_h + row_gap;
+       put(row_f, x_mem, t0, "RAM");
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index 545da36..6e94827 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -603,6 +603,8 @@ parse_ftrace(const char *str) {
+ #define parse_legion_show_cpu(s) parse_float(s)
+ #define parse_legion_show_gpu(s) parse_float(s)
+ #define parse_legion_show_clocks(s) parse_float(s)
++#define parse_legion_show_watts(s) parse_float(s)
++#define parse_legion_show_power(s) parse_float(s)
+ #define parse_legion_show_memory(s) parse_float(s)
+ #define parse_legion_show_frametime(s) parse_float(s)
+ #define parse_legion_show_graph(s) parse_float(s)
+@@ -983,6 +985,8 @@ static void set_param_defaults(struct overlay_params *params){
+    params->legion_show_cpu = 1;
+    params->legion_show_gpu = 1;
+    params->legion_show_clocks = 0;
++   params->legion_show_watts = 0;
++   params->legion_show_power = 1;
+    params->legion_show_memory = 0;
+    params->legion_show_frametime = 1;
+    params->legion_show_graph = 0;
+diff --git a/src/overlay_params.h b/src/overlay_params.h
+index de97057..d77f1bc 100644
+--- a/src/overlay_params.h
++++ b/src/overlay_params.h
+@@ -234,6 +234,8 @@ struct Tracepoint;
+    OVERLAY_PARAM_CUSTOM(legion_show_cpu)\
+    OVERLAY_PARAM_CUSTOM(legion_show_gpu)\
+    OVERLAY_PARAM_CUSTOM(legion_show_clocks)\
++   OVERLAY_PARAM_CUSTOM(legion_show_watts)\
++   OVERLAY_PARAM_CUSTOM(legion_show_power)\
+    OVERLAY_PARAM_CUSTOM(legion_show_memory)\
+    OVERLAY_PARAM_CUSTOM(legion_show_frametime)\
+    OVERLAY_PARAM_CUSTOM(legion_show_graph)\
+@@ -357,6 +359,8 @@ struct overlay_params {
+    float legion_show_cpu;
+    float legion_show_gpu;
+    float legion_show_clocks;
++   float legion_show_watts;  // per row: CPU cores, GPU
++   float legion_show_power;  // total SoC power
+    float legion_show_memory;
+    float legion_show_frametime;
+    float legion_show_graph;
+-- 
+2.56.1
+

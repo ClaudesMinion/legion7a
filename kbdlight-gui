@@ -2158,7 +2158,7 @@ class HudPreview(QWidget):
         super().__init__()
         self.opts = core.load_hud()
         self.stats = {"cpu": 42, "gpu": 87, "cpu_t": 71, "gpu_t": 64, "soc": 49, "fps": 60, "ft": 16.7,
-                      "cpu_mhz": 4850, "gpu_mhz": 2600, "ram": 9.4, "vram": 3.1}
+                      "cpu_mhz": 4850, "gpu_mhz": 2600, "cpu_w": 23, "gpu_w": 18, "ram": 9.4, "vram": 3.1}
         self.setMinimumHeight(140)
 
     def _col(self, key_color, key_alpha):
@@ -2201,8 +2201,8 @@ class HudPreview(QWidget):
 
         # CPU and GPU rows. One alone is drawn at the power/FPS size, centred in the
         # height of the two.
-        rows = [r for r in (("CPU", st["cpu"], st["cpu_t"], st["cpu_mhz"], "legion_show_cpu"),
-                            ("GPU", st["gpu"], st["gpu_t"], st["gpu_mhz"], "legion_show_gpu")) if on(r[4])]
+        rows = [r for r in (("CPU", st["cpu"], st["cpu_t"], st["cpu_mhz"], st["cpu_w"], "legion_show_cpu"),
+                            ("GPU", st["gpu"], st["gpu_t"], st["gpu_mhz"], st["gpu_w"], "legion_show_gpu")) if on(r[5])]
         k = big_f / row_f if len(rows) == 1 and row_f else 1.0
         if k != 1.0:
             rf, rm = font(o["legion_row_font"] * k)
@@ -2210,10 +2210,12 @@ class HudPreview(QWidget):
         r_h = max(r_bar_h, rf.pixelSize())
         r_tops = ([pad_y + (rows_h - r_h) / 2] if len(rows) == 1
                   else [pad_y, pad_y + row_h + row_gap])
-        clocks = on("legion_show_clocks")
+        clocks, watts = on("legion_show_clocks"), on("legion_show_watts")
+        watt_text = lambda v: "-" if v is None else f"{v:.0f}w"  # noqa: E731
         c_label = max(rm.horizontalAdvance(r[0]) for r in rows) if rows else 0
         c_temp = max([rm.horizontalAdvance("88°C")] + [rm.horizontalAdvance(f"{r[2]:.0f}°C") for r in rows])
         c_mhz = max([rm.horizontalAdvance("8888MHz")] + [rm.horizontalAdvance(f"{r[3]:.0f}MHz") for r in rows])
+        c_watts = max([rm.horizontalAdvance("88w")] + [rm.horizontalAdvance(watt_text(r[4])) for r in rows])
 
         soc, fps, ft = f"{st['soc']:.0f}w", f"{st['fps']:.0f} FPS", f"{st['ft']:.1f} ms"
         now = time.localtime()
@@ -2240,9 +2242,13 @@ class HudPreview(QWidget):
             if clocks:
                 cols["mhz_r"] = x + col_gap + c_mhz
                 x = cols["mhz_r"]
+            if watts:
+                cols["watts_r"] = x + col_gap + c_watts
+                x = cols["watts_r"]
             x += power_gap
-        cols["power"] = x
-        x += max(bm.horizontalAdvance("88w"), bm.horizontalAdvance(soc)) + col_gap
+        if on("legion_show_power"):
+            cols["power"] = x
+            x += max(bm.horizontalAdvance("88w"), bm.horizontalAdvance(soc)) + col_gap
         if on("legion_show_memory"):
             c_ml = max(rm.horizontalAdvance(n) for n, _v in mem)
             c_mv = max([rm.horizontalAdvance("88.8G")] + [rm.horizontalAdvance(f"{v:.1f}G") for _n, v in mem])
@@ -2292,7 +2298,7 @@ class HudPreview(QWidget):
             p.drawText(QPointF(cols["clock"], clock_base), hhmm)
             p.setFont(sf)
             p.drawText(QPointF(cols["clock"] + cm.horizontalAdvance(hhmm), clock_base), ampm)
-        for top, (label, load, temp, mhz, _k) in zip(r_tops, rows):
+        for top, (label, load, temp, mhz, part_w, _k) in zip(r_tops, rows):
             draw(rf, rm, cols["label"], top, r_h, label)
             by = top + (r_h - r_bar_h) / 2
             if load > 0:
@@ -2305,9 +2311,12 @@ class HudPreview(QWidget):
             draw(rf, rm, 0, top, r_h, f"{temp:.0f}°C", right=cols["temp_r"])
             if clocks:
                 draw(rf, rm, 0, top, r_h, f"{mhz:.0f}MHz", right=cols["mhz_r"])
-        p.setFont(bf)
-        p.setPen(text)
-        p.drawText(QPointF(cols["power"], mid + bm.capHeight() / 2), soc)  # digits centred, as FPS
+            if watts:
+                draw(rf, rm, 0, top, r_h, watt_text(part_w), right=cols["watts_r"])
+        if "power" in cols:
+            p.setFont(bf)
+            p.setPen(text)
+            p.drawText(QPointF(cols["power"], mid + bm.capHeight() / 2), soc)  # digits centred, as FPS
         if "mem" in cols:
             nf, nm = font(o["legion_row_font"])
             for top, (name, v) in zip((pad_y, pad_y + row_h + row_gap), mem):
@@ -2547,9 +2556,9 @@ class PerformancePage(QWidget):
             sw = ui.ToggleSwitch(label)
             sw.toggled.connect(self._look_changed)
             self.look_widgets[key] = (kind, sw)
-            sl.addWidget(sw, i // 4, i % 4)
-        for c in range(4):
-            sl.setColumnStretch(c, 1)
+            sl.addWidget(sw, i // 5, i % 5)  # five a row keeps the card two rows tall
+            # Never narrower than its label: equal columns would wrap the long ones.
+            sl.setColumnMinimumWidth(i % 5, max(sl.columnMinimumWidth(i % 5), sw.sizeHint().width()))
         lay.addWidget(shown)
 
         look = self._card(QGroupBox("Appearance"))
@@ -2758,6 +2767,7 @@ class PerformancePage(QWidget):
         pv = self.preview.stats
         pv.update(cpu=total or 0, gpu=busy or 0, cpu_t=temp or 0, gpu_t=gtemp or 0, soc=core.soc_power() or 0,
                   cpu_mhz=max(clocks) if clocks else 0, gpu_mhz=m.get("gfxclk") or core.gpu_clock() or 0,
+                  cpu_w=m.get("cpu_power"), gpu_w=m.get("gfx_power"),
                   ram=(used or 0) / 2**30, vram=(gm["vram_used"] or 0) / 2**30)
         if running:
             pv.update(fps=running[0]["fps"], ft=running[0]["frametime"])

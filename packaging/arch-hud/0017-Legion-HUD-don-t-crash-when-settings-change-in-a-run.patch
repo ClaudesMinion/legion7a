@@ -1,0 +1,181 @@
+From 5516b04d0810ff49b73dcb0b145d954227d840a7 Mon Sep 17 00:00:00 2001
+From: ClaudesMinion <ClaudesMinion@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 11:49:04 -0500
+Subject: [PATCH 17/18] Legion HUD: don't crash when settings change in a
+ running game
+
+A config reload rebuilt globals with no lock. A game with two Vulkan instances has two config watchers, so one save could run two reloads at once and corrupt the heap. Reloads now take turns. The frame limiter and logger a reload replaces stay alive until the threads using them are done, and the font rebuild reads the settings under the watcher's lock.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/fps_limiter.h      | 12 ++++++++----
+ src/logging.cpp        |  2 +-
+ src/logging.h          |  3 ++-
+ src/nvidia.cpp         |  2 +-
+ src/overlay_params.cpp |  9 ++++++++-
+ src/shared_global.h    | 21 +++++++++++++++++++++
+ src/vulkan.cpp         |  2 ++
+ 7 files changed, 43 insertions(+), 8 deletions(-)
+ create mode 100644 src/shared_global.h
+
+diff --git a/src/fps_limiter.h b/src/fps_limiter.h
+index 509d20a..c321f3f 100644
+--- a/src/fps_limiter.h
++++ b/src/fps_limiter.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "overlay_params.h"
++#include "shared_global.h"
+ #include <mesa/util/os_time.h>
+ 
+ class fpsLimiter {
+@@ -42,7 +43,8 @@ class fpsLimiter {
+         bool active = false;
+ 
+         fpsLimiter(bool use_early) : use_early(use_early) {
+-            auto& fps_limit = get_params()->fps_limit;
++            auto params = get_params();
++            auto& fps_limit = params->fps_limit;
+             if (fps_limit.empty())
+                 return;
+ 
+@@ -68,7 +70,8 @@ class fpsLimiter {
+         }
+ 
+         void next_limit() {
+-            auto& v = get_params()->fps_limit;
++            auto params = get_params();
++            auto& v = params->fps_limit;
+             if (v.empty())
+                 return;
+ 
+@@ -79,9 +82,10 @@ class fpsLimiter {
+         }
+ 
+         int current_limit() {
+-            auto& v = get_params()->fps_limit;
++            auto params = get_params();
++            auto& v = params->fps_limit;
+             return v[fps_limits_idx];
+         }
+ };
+ 
+-extern std::shared_ptr<fpsLimiter> fps_limiter;
++extern SharedGlobal<fpsLimiter> fps_limiter;
+diff --git a/src/logging.cpp b/src/logging.cpp
+index f542fcf..985e5d9 100644
+--- a/src/logging.cpp
++++ b/src/logging.cpp
+@@ -18,7 +18,7 @@ bool sysInfoFetched = false;
+ double fps;
+ float frametime;
+ logData currentLogData = {};
+-std::shared_ptr<Logger> logger;
++SharedGlobal<Logger> logger;
+ ofstream output_file;
+ std::thread log_thread;
+ 
+diff --git a/src/logging.h b/src/logging.h
+index 62d34c7..fe61a4e 100644
+--- a/src/logging.h
++++ b/src/logging.h
+@@ -11,6 +11,7 @@
+ 
+ #include "timing.hpp"
+ 
++#include "shared_global.h"
+ #include "overlay_params.h"
+ 
+ struct logData{
+@@ -76,7 +77,7 @@ private:
+   bool m_values_valid;
+ };
+ 
+-extern std::shared_ptr<Logger> logger;
++extern SharedGlobal<Logger> logger;
+ 
+ extern std::string os, cpu, gpu, ram, kernel, driver, cpusched;
+ extern bool sysInfoFetched;
+diff --git a/src/nvidia.cpp b/src/nvidia.cpp
+index 1c472dd..440a600 100644
+--- a/src/nvidia.cpp
++++ b/src/nvidia.cpp
+@@ -223,7 +223,7 @@ void NVIDIA::get_instant_metrics_xnvctrl(struct gpu_metrics *metrics) {
+ 
+ void NVIDIA::get_samples_and_copy() {
+     struct gpu_metrics metrics_buffer[METRICS_SAMPLE_COUNT] {};
+-    auto logger_ref = logger; // inc ref count, to avoid destruction of logger.
++    auto logger_ref = logger.get(); // inc ref count, to avoid destruction of logger.
+     while(!stop_thread) {
+         auto params = get_params();
+         auto params_p = params.get(); // avoid destruction while we are getting samples...
+diff --git a/src/overlay_params.cpp b/src/overlay_params.cpp
+index 5d33415..545da36 100644
+--- a/src/overlay_params.cpp
++++ b/src/overlay_params.cpp
+@@ -50,7 +50,12 @@ std::mutex config_mtx;
+ std::condition_variable config_cv;
+ bool config_ready = false;
+ static std::shared_ptr<overlay_params> g_params;
+-std::shared_ptr<fpsLimiter> fps_limiter;
++SharedGlobal<fpsLimiter> fps_limiter;
++
++// Held for a whole parse_overlay_config(): it rebuilds globals (HUDElements.options
++// and friends), and a program with several Vulkan instances has a config watcher
++// per instance, all woken by the same save.
++static std::mutex parse_mtx;
+ 
+ #if __cplusplus >= 201703L
+ 
+@@ -1023,6 +1028,8 @@ void
+ parse_overlay_config(struct overlay_params *params,
+                   const char *env, bool use_existing_preset)
+ {
++   std::lock_guard<std::mutex> parse_lock(parse_mtx);
++
+    SPDLOG_DEBUG("Version: {}", MANGOHUD_VERSION);
+    std::vector<int> default_preset = {-1, 0, 1, 2, 3, 4};
+    auto preset = std::move(params->preset);
+diff --git a/src/shared_global.h b/src/shared_global.h
+new file mode 100644
+index 0000000..ff452d3
+--- /dev/null
++++ b/src/shared_global.h
+@@ -0,0 +1,21 @@
++#pragma once
++#include <memory>
++
++// A global object that a config reload replaces while other threads use it.
++// Every use takes its own reference first, so the old object lives until the
++// last call into it returns (the frame limiter sleeps inside limit(), so a
++// reload almost always lands during one). Use it like a plain shared_ptr.
++template<typename T>
++class SharedGlobal {
++public:
++   std::shared_ptr<T> get() const { return std::atomic_load(&ptr); }
++   std::shared_ptr<T> operator->() const { return get(); }
++   explicit operator bool() const { return get() != nullptr; }
++   SharedGlobal& operator=(std::shared_ptr<T> next) {
++      std::atomic_store(&ptr, std::move(next));
++      return *this;
++   }
++
++private:
++   std::shared_ptr<T> ptr;
++};
+diff --git a/src/vulkan.cpp b/src/vulkan.cpp
+index 3575f87..a36708e 100644
+--- a/src/vulkan.cpp
++++ b/src/vulkan.cpp
+@@ -743,6 +743,8 @@ static void check_fonts(struct swapchain_data* data)
+    struct instance_data *instance_data = device_data->instance;
+    auto& params = instance_data->params;
+ 
++   // The config watcher replaces params under this lock.
++   ::scoped_lock lk(instance_data->notifier.mutex);
+    if (params.font_params_hash != data->sw_stats.font_params_hash)
+    {
+       SPDLOG_DEBUG("Recreating font image");
+-- 
+2.56.1
+
