@@ -1133,14 +1133,16 @@ def _run_sudo(cmd):
         raise KbdLightError(f"{name} failed: {(r.stderr or r.stdout).strip()}")
 
 
-def apply_tuning(mode=None) -> str:
+def apply_tuning(mode=None, resend=False) -> str:
     """Apply the current power source's tuning for `mode` (default: the active one).
+    Only what differs is sent, unless `resend`: then the limits and the undervolt go
+    out even if the chip reports them (it can report the old ones after suspend).
     Returns a short summary."""
     mode = mode or effective_mode()
     source = current_source()
     tuning = load_tuning(source)
     done = []
-    args = tuning_command(mode, tuning, only_changed=True, source=source)
+    args = tuning_command(mode, tuning, only_changed=not resend, source=source)
     if args:
         _run_sudo(["ryzenadj", *args])
         done.append(" ".join(args))

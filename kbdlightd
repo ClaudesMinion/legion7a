@@ -358,7 +358,7 @@ def main():
 
         pending["id"] = GLib.timeout_add(delay_ms, fire)
 
-    tune_ref = {"fn": lambda force=False: None}
+    tune_ref = {"fn": lambda resend=False: None}
 
     display_ref = {"fn": lambda delay_ms, brightness=False, profile=False: None}
 
@@ -420,8 +420,11 @@ def main():
             fan.stop("suspend")  # the service's tune() restarts it after resume
         else:
             schedule("resume", 2000)
-            # The undervolt may or may not survive suspend: resend it to be sure.
-            GLib.timeout_add(2000, lambda: (sync_ec(), core.forget_undervolt(), tune(force=True), False)[3])
+            # Suspend can drop the limits and the undervolt while the chip still
+            # reports the old limits: resend them all, whatever it says.
+            GLib.timeout_add(2000, lambda: (sync_ec(), core.forget_undervolt(), tune(resend=True), False)[3])
+            # One more look later, in case the firmware resets them while waking up.
+            GLib.timeout_add_seconds(RESUME_RECHECK_S, lambda: (tune(), False)[1])
 
     bus.add_signal_receiver(
         on_sleep,
@@ -491,23 +494,27 @@ def main():
 
     signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, fan_reload)
 
-    tuned_for = {"mode": None, "timer": None, "force": False}
+    tuned_for = {"mode": None, "timer": None, "resend": False}
+    RESUME_RECHECK_S = 20
     TUNE_DELAY_MS = 3000  # let the firmware / graphics driver finish the mode switch first
 
-    def tune(force=False):
-        """Apply per-mode tuning when the effective mode changes, 3 s after it settles.
+    def tune(resend=False):
+        """Apply the active mode's tuning, 3 s after the last mode change settles.
+
+        Only what differs is sent. This also runs when the mode ends up the same: a
+        quick Extreme off/on resets the firmware's limits, so they need sending again.
 
         ryzenadj talks to the chip's SMU without coordinating with the graphics
         driver; right after a mode switch both are busy with it, and a collision
         there froze the laptop once. A new call restarts the wait."""
-        tuned_for["force"] = tuned_for["force"] or force
+        tuned_for["resend"] = tuned_for["resend"] or resend
         if tuned_for["timer"] is not None:
             GLib.source_remove(tuned_for["timer"])
         tuned_for["timer"] = GLib.timeout_add(TUNE_DELAY_MS, tune_now)
 
     def tune_now():
         tuned_for["timer"] = None
-        force, tuned_for["force"] = tuned_for["force"], False
+        resend, tuned_for["resend"] = tuned_for["resend"], False
         try:
             # AC and battery have separate tuning, so a plug/unplug counts as a change.
             key = (core.current_source(), core.effective_mode())
@@ -515,9 +522,11 @@ def main():
                 # Fresh switch: what's in force now is the firmware's own limits for
                 # this mode. Remember them for when an override is turned off.
                 core.remember_firmware_limits(key[1], key[0], core.live_limits())
-            if force or key != tuned_for["mode"]:
-                tuned_for["mode"] = key
-                log(f"tuning: {core.apply_tuning(key[1])}")
+            changed = key != tuned_for["mode"]
+            tuned_for["mode"] = key
+            msg = core.apply_tuning(key[1], resend=resend)
+            if changed or not msg.endswith("already in force"):
+                log(f"tuning: {msg}")
         except (core.KbdLightError, OSError) as e:
             log(f"tuning failed: {e}")
         wifi_now()  # also when the tuning failed, so AC always ends up with it off
@@ -606,7 +615,7 @@ def main():
     except core.KbdLightError as e:
         log(f"start-up firmware sync failed: {e}")
     core.forget_undervolt()  # a service restart doesn't know what was sent before
-    tune(force=True)
+    tune()
     display(core.DISPLAY_START_DELAY_MS, brightness=True)
 
     apply("start")
